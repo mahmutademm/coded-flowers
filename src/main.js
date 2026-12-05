@@ -171,13 +171,36 @@ function updateLayers() {
     applyOpacity(s, op);
   }
   updateCards();
+  updateProgress();
+}
+
+// ---------------------------------------------------------------- progress hint (three ✿, aria-hidden)
+const progressEl = document.getElementById('progress');
+const progressDots = progressEl ? [...progressEl.querySelectorAll('i')] : [];
+const progressKeys = ['letters', 'growing', 'fibers'];
+let progressOn = null;
+const progressF = [-1, -1, -1];
+function updateProgress() {
+  if (!progressEl) return;
+  const on = introQ > 0.3 && S.finale.p <= 0;
+  if (on !== progressOn) {
+    progressOn = on;
+    progressEl.classList.toggle('is-on', on);
+  }
+  for (let i = 0; i < 3; i++) {
+    const f = Math.round(S[progressKeys[i]].p * 100) / 100;
+    if (f !== progressF[i]) {
+      progressF[i] = f;
+      progressDots[i].style.setProperty('--f', String(f));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- title cards
 // [in start, in end, out start, out end] in the scene's own p: fade in while the bouquet holds.
 const CARD_TIMING = {
   letters: [0.58, 0.66, 0.92, 0.985],
-  growing: [0.84, 0.9, 0.95, 0.99],
+  growing: [0.76, 0.82, 0.95, 0.99],
   fibers: [0.7, 0.78, 0.93, 0.985],
 };
 const cards = Object.fromEntries(

@@ -33,26 +33,26 @@
 <span class="p">  (_)</span>
 <span class="s">   |</span><span class="l">/</span>
 <span class="l">  \</span><span class="s">|</span></span>
-          <span class="gate__line"><span class="nb">put your sound on</span> <span class="nb"><span class="gate__dash">—</span> tap to open</span></span>
-          <span class="gate__retry" id="gate-retry" hidden>tap again</span>
+          <span class="gate__line"><span class="nb">put your sound on <span class="gate__dash">—</span></span> <span class="nb"><span class="v-tap">tap</span><span class="v-click">click</span> to open</span></span>
+          <span class="gate__retry" id="gate-retry" hidden><span class="v-tap">tap</span><span class="v-click">click</span> again</span>
         </span>
       </button>
     </div>
 
     <!-- Fixed stage: every scene canvas is stacked here; scroll position drives which one shows. -->
     <div id="stage" class="stage">
-      <canvas id="c-letters" class="layer" data-scene="letters" role="img" aria-label="A bouquet of lilies drawn entirely from colored letters"></canvas>
-      <canvas id="c-growing" class="layer" data-scene="growing" role="img" aria-label="A terminal window where a lily, a rose and a tulip grow from green ASCII stems, petal by petal"></canvas>
-      <canvas id="c-fibers" class="layer" data-scene="fibers" role="img" aria-label="Pink stargazer lilies redrawn from a photo with glowing white filaments along every petal edge"></canvas>
-      <canvas id="c-transition" class="layer" data-scene="transition" role="img" aria-label="A lily photo made of colored characters, dissolving cell by cell"></canvas>
-      <canvas id="c-finale" class="layer" data-scene="finale" role="img" aria-label="The flowers break apart into falling characters, like petals"></canvas>
+      <canvas id="c-letters" class="layer" aria-hidden="true" data-scene="letters" role="img" aria-label="A bouquet of lilies drawn entirely from colored letters"></canvas>
+      <canvas id="c-growing" class="layer" aria-hidden="true" data-scene="growing" role="img" aria-label="A terminal window where a lily, a rose and a tulip grow from green ASCII stems, petal by petal"></canvas>
+      <canvas id="c-fibers" class="layer" aria-hidden="true" data-scene="fibers" role="img" aria-label="Pink stargazer lilies redrawn from a photo with glowing white filaments along every petal edge"></canvas>
+      <canvas id="c-transition" class="layer" aria-hidden="true" data-scene="transition" role="img" aria-label="A lily photo made of colored characters, dissolving cell by cell"></canvas>
+      <canvas id="c-finale" class="layer" aria-hidden="true" data-scene="finale" role="img" aria-label="The flowers break apart into falling characters, like petals"></canvas>
 
       <p class="card" id="card-letters"><span class="card__num">bouquet i</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">lilies in letters</span></p>
       <p class="card" id="card-growing"><span class="card__num">bouquet ii</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">garden, growing</span></p>
       <p class="card" id="card-fibers"><span class="card__num">bouquet iii</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">real lilies, rewritten</span></p>
 
       <div class="finale-ui" id="finale-ui">
-        <h2 class="finale-line" id="finale-line" aria-label="None of these flowers come close to your beauty.">None of these flowers come close to <em>your</em> beauty.</h2>
+        <h2 class="finale-line" id="finale-line" aria-hidden="true" aria-label="None of these flowers come close to your beauty.">None of these flowers come close to <em>your</em> beauty.</h2>
         <div class="finale-after" id="finale-after" hidden>
           <pre class="finale-heart" id="finale-heart" aria-hidden="true"></pre>
           <a class="finale-replay" id="finale-replay" href="#top">replay <span aria-hidden="true">↺</span></a>
@@ -64,7 +64,7 @@
     <main id="scroll" class="scroll">
       <section id="intro" class="intro" tabindex="-1" aria-label="Intro">
         <h1 class="intro__title">
-          <span class="intro__l1">I tried to find you <em>flowers…</em></span>
+          <span class="intro__l1"><span class="nb">I tried to find you</span> <em>flowers…</em></span>
           <span class="intro__l2"><em>so</em> I wrote some.</span>
         </h1>
         <div class="intro__hint" aria-hidden="true">
@@ -72,13 +72,31 @@
           <span class="intro__drip"><i>.</i><i>:</i><i>|</i><i>v</i></span>
         </div>
       </section>
-      <section class="track" id="t-letters" data-scene="letters"></section>
-      <section class="track" id="t-growing" data-scene="growing"></section>
-      <section class="track" id="t-transition" data-scene="transition"></section>
-      <section class="track" id="t-fibers" data-scene="fibers"></section>
-      <section class="track" id="t-finale" data-scene="finale"></section>
+      <!-- Each track is empty scroll length for the canvas on the stage; the visually hidden text carries the
+           story for screen readers, read in order. -->
+      <section class="track" id="t-letters" data-scene="letters" aria-labelledby="h-letters">
+        <h2 class="sr-only" id="h-letters">Bouquet one: lilies in letters</h2>
+        <p class="sr-only">Thousands of colored letters fly in from everywhere and settle into a bouquet of red, pink, peach, white and golden lilies above green leaves, then shimmer softly.</p>
+      </section>
+      <section class="track" id="t-growing" data-scene="growing" aria-labelledby="h-growing">
+        <h2 class="sr-only" id="h-growing">Bouquet two: garden, growing</h2>
+        <p class="sr-only">In a terminal window, a pink lily, a deep red rose and a peach tulip grow one after another from green ASCII stems, opening petal by petal while gold pollen drifts up.</p>
+      </section>
+      <section class="track" id="t-transition" data-scene="transition">
+        <p class="sr-only">A real photo of lilies appears, made of colored characters, and dissolves cell by cell into light.</p>
+      </section>
+      <section class="track" id="t-fibers" data-scene="fibers" aria-labelledby="h-fibers">
+        <h2 class="sr-only" id="h-fibers">Bouquet three: real lilies, rewritten</h2>
+        <p class="sr-only">Pink stargazer lilies glow on black, every petal edge lined with fine white filaments that sway, while faint streaks of light drift across.</p>
+      </section>
+      <section class="track" id="t-finale" data-scene="finale" aria-labelledby="h-finale">
+        <p class="sr-only">The flowers break apart into falling characters, like petals.</p>
+        <h2 class="sr-only" id="h-finale">None of these flowers come close to <em>your</em> beauty.</h2>
+      </section>
       <section class="track track--tail" id="t-tail"></section>
     </main>
+
+    <div class="progress" id="progress" aria-hidden="true"><span><i>✿</i></span><span><i>✿</i></span><span><i>✿</i></span></div>
 
     <button id="mute" class="mute" type="button" aria-pressed="false" aria-label="Mute music"><span class="mute__glyph" aria-hidden="true">♪</span></button>
 

@@ -30,7 +30,9 @@ const EM_WORD = 'your';
 // scroll mapping (finale p)
 const ERODE_FROM = 0.1; // = the layer's fade-in end: nothing breaks before Bouquet III is fully covered
 const ERODE_TO = 0.38;
-const LINE_ERO = 0.6; // erosion at which the line starts (time-based from there)
+// erosion at which the line starts (time-based from there): after most cells have left, and in reduced
+// motion after the snapshot has faded out (rm snapAlpha reaches 0 at erosion 0.7)
+const LINE_ERO = 0.8;
 const LINE_AT = 0.2; // seconds after that
 const LINE_SPREAD = 1.9; // left-to-right stagger of the letter starts (+ 0.3–0.7 s each, ≈ 2.5 s total)
 const AFTER_DELAY = 2; // heart + replay after the line resolves
@@ -153,10 +155,15 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
           line += ' ';
           continue;
         }
-        const edge = !inside(c - 1, r) || !inside(c + 1, r) || !inside(c, r - 1) || !inside(c, r + 1);
         const dx = c - (C - 1) / 2, dy = (r - R * 0.4) * 2;
-        const delay = ((Math.sqrt(dx * dx + dy * dy) / 13) * 0.9).toFixed(2);
-        const g = edge ? '*' : (r + c) % 2 ? ':' : '·';
+        const sideOut = !inside(c - 1, r) || !inside(c + 1, r) || !inside(c, r + 1);
+        let edge = sideOut || !inside(c, r - 1);
+        // the cusp: cells open only upward next to the centre would read as a flat '***'; let the lobes meet
+        // in a single 'v' instead
+        const cusp = edge && !sideOut && Math.abs(dx) <= 1;
+        if (cusp && dx !== 0) edge = false;
+        const delay = ((Math.sqrt(dx * dx + dy * dy) / 13) * 0.55).toFixed(2); // whole heart within ~0.6 s
+        const g = cusp && dx === 0 ? 'v' : edge ? '*' : (r + c) % 2 ? ':' : '·';
         line += `<i class="${edge ? 'e' : 'f'}" style="transition-delay:${delay}s">${g}</i>`;
       }
       html += line.replace(/\s+$/, '') + (r < R - 1 ? '\n' : '');
@@ -505,7 +512,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       return;
     }
 
-    // soft warm glow behind the line
+    // soft warm glow behind the line (the dark scrim goes on top of the particles, see drawScrim)
     const glow = lineT0 < 0 ? 0 : seg(el - lineT0, LINE_AT, LINE_AT + 2.5);
     if (glow > 0) {
       const gr = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) * 0.55);
@@ -539,7 +546,35 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
     }
 
     if (!reducedMotion) drawParticles(el);
+    drawScrim(el);
     drawAmbient(t, el);
+  }
+
+  // A soft dark ellipse behind the line box so the sentence reads while debris still falls behind it.
+  let lineBox = null;
+  function measureLine() {
+    if (!lineEl) return;
+    const r = lineEl.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    lineBox = r.width ? { x: r.left - c.left + r.width / 2, y: r.top - c.top + r.height / 2, rx: r.width * 0.68, ry: r.height * 0.95 } : null;
+  }
+  function drawScrim(el) {
+    if (lineT0 < 0) return;
+    const k = seg(el - lineT0, 0, 0.6);
+    if (k <= 0) return;
+    if (!lineBox) measureLine();
+    if (!lineBox) return;
+    const { x, y, rx, ry } = lineBox;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(rx, ry);
+    const gr = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    gr.addColorStop(0, `rgba(0,0,0,${(0.6 * k).toFixed(3)})`);
+    gr.addColorStop(0.6, `rgba(0,0,0,${(0.42 * k).toFixed(3)})`);
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
   }
 
   // ------------------------------------------------------------- contract
@@ -553,6 +588,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       ctx = setupCanvas(canvas, w, h, dpr);
       configureGrid();
       ambient = null;
+      lineBox = null;
       if (started) {
         // drop the in-flight dissolve (its cells were laid out for the old size); keep the line as-is
         snap = null;
@@ -571,7 +607,10 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       if (started && !captured && p >= ERODE_FROM) tryCapture();
       if (captured) {
         ero = Math.max(ero, seg(p, ERODE_FROM, ERODE_TO));
-        if (lineT0 < 0 && ero >= LINE_ERO) lineT0 = el;
+        if (lineT0 < 0 && ero >= LINE_ERO) {
+          lineT0 = el;
+          lineBox = null;
+        }
       }
       setUi(started ? seg(p, 0, 0.1) : 0);
       if (started) {
