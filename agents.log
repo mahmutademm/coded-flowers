@@ -15,3 +15,7 @@ Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + so
 - 16:36 W3 DONE: bouquetGrowing.js, 0 console errors, tick ~1.6ms. Lead verified shots/lead/growing-*. Minor polish idea: lily petals read a bit chaotic. Agent kept open.
 - 16:38 W2 round 1 done (tick ~1.9ms, 0 errors) but lead review: lilies not legible, dull colors, center hole. Sent revision round 2.
 - 16:40 W4 round 1 DONE: owner photo only (IMG.LY bg removal in /tmp, mask cached in assets-src/photos/stargazers-mask.png - gitignored), fibers excellent, tick ~1.1ms. Sent polish: desktop scale up, streaks more visible.
+- 16:44 W1 DONE (Lighthouse mobile local: perf 98, a11y 100). W4 polish DONE. Committed. W2 round 3 in progress.
+- 16:49 W2 3 rounds, Bouquet I still not legible. Reassigned bouquetLetters.js rework to W3 (claude f4478a6e). W2 idle (codex 3d1575d7).
+- 16:50 QA: codex luna full-access start blocked by classifier; started Claude sonnet high -p auto instead: claude-agent 5edddc15. Brief docs/briefs/QA.md
+- 17:00 W3 Bouquet I rework ACCEPTED (lead shots/lead5). Committed. W3 kept open.

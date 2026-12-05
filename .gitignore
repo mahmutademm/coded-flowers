@@ -8,3 +8,8 @@ qa-results/
 *.log
 !agents.log
 .DS_Store
+qa/shots/
+qa/dist/
+qa/results.json
+qa/*.png
+qa/lighthouse*
