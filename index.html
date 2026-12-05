@@ -4,24 +4,38 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>for you ✿</title>
-    <meta name="description" content="Three bouquets of flowers, written in code. Put your sound on." />
+    <meta name="description" content="Three bouquets of flowers, written in code: lilies in letters, a garden growing in a terminal, and real lilies rewritten in light. Put your sound on." />
     <meta name="theme-color" content="#000000" />
     <meta name="color-scheme" content="dark" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="for you ✿" />
-    <meta property="og:description" content="Three bouquets of flowers, written in code." />
+    <meta property="og:description" content="I tried to find you flowers… so I wrote some." />
     <meta property="og:image" content="/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A bouquet of lilies drawn from thousands of colored letters on black" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="for you ✿" />
+    <meta name="twitter:description" content="I tried to find you flowers… so I wrote some." />
+    <meta name="twitter:image" content="/og.png" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✿</text></svg>" />
+    <!-- Pure black before any CSS or JS arrives: no white flash. -->
+    <style>html,body{background:#000;color:#f6efe4;margin:0}</style>
   </head>
   <body class="is-locked">
-    <!-- 0. Gate (W1 owns) -->
+    <!-- 0. Gate -->
     <div id="gate" class="gate">
       <canvas id="gate-stars" class="gate__stars" aria-hidden="true"></canvas>
       <button id="gate-btn" class="gate__btn" type="button">
-        <span class="gate__flower" id="gate-flower" aria-hidden="true">✿</span>
-        <span class="gate__line">put your sound on — tap to open</span>
-        <span class="gate__retry" id="gate-retry" hidden>tap again</span>
+        <span class="gate__inner">
+          <span class="gate__flower" aria-hidden="true"><span class="p"> _(_)_</span>
+<span class="p">(_)</span><span class="c">@</span><span class="p">(_)</span>
+<span class="p">  (_)</span>
+<span class="s">   |</span><span class="l">/</span>
+<span class="l">  \</span><span class="s">|</span></span>
+          <span class="gate__line"><span class="nb">put your sound on</span> <span class="nb"><span class="gate__dash">—</span> tap to open</span></span>
+          <span class="gate__retry" id="gate-retry" hidden>tap again</span>
+        </span>
       </button>
     </div>
 
@@ -33,26 +47,30 @@
       <canvas id="c-transition" class="layer" data-scene="transition" role="img" aria-label="A lily photo made of colored characters, dissolving cell by cell"></canvas>
       <canvas id="c-finale" class="layer" data-scene="finale" role="img" aria-label="The flowers break apart into falling characters, like petals"></canvas>
 
-      <div class="card" id="card-letters" aria-hidden="true">bouquet i — lilies in letters</div>
-      <div class="card" id="card-growing" aria-hidden="true">bouquet ii — garden, growing</div>
-      <div class="card" id="card-fibers" aria-hidden="true">bouquet iii — real lilies, rewritten</div>
+      <p class="card" id="card-letters"><span class="card__num">bouquet i</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">lilies in letters</span></p>
+      <p class="card" id="card-growing"><span class="card__num">bouquet ii</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">garden, growing</span></p>
+      <p class="card" id="card-fibers"><span class="card__num">bouquet iii</span><span class="card__rule" aria-hidden="true"></span><span class="card__name">real lilies, rewritten</span></p>
 
       <div class="finale-ui" id="finale-ui">
         <h2 class="finale-line" id="finale-line" aria-label="None of these flowers come close to your beauty.">None of these flowers come close to <em>your</em> beauty.</h2>
-        <pre class="finale-heart" id="finale-heart" aria-hidden="true"></pre>
-        <a class="finale-replay" id="finale-replay" href="#top">replay ↺</a>
+        <div class="finale-after" id="finale-after" hidden>
+          <pre class="finale-heart" id="finale-heart" aria-hidden="true"></pre>
+          <a class="finale-replay" id="finale-replay" href="#top">replay <span aria-hidden="true">↺</span></a>
+        </div>
       </div>
+      <div class="veil" id="veil" aria-hidden="true"></div>
     </div>
 
     <main id="scroll" class="scroll">
-      <section id="intro" class="intro">
+      <section id="intro" class="intro" tabindex="-1" aria-label="Intro">
         <h1 class="intro__title">
-          <span>I tried to find you <em>flowers…</em></span>
+          <span class="intro__l1">I tried to find you <em>flowers…</em></span>
           <span class="intro__l2"><em>so</em> I wrote some.</span>
         </h1>
-        <pre class="intro__hint" aria-hidden="true">scroll
-  |
-  v</pre>
+        <div class="intro__hint" aria-hidden="true">
+          <span class="intro__hint-word">scroll</span>
+          <span class="intro__drip"><i>.</i><i>:</i><i>|</i><i>v</i></span>
+        </div>
       </section>
       <section class="track" id="t-letters" data-scene="letters"></section>
       <section class="track" id="t-growing" data-scene="growing"></section>
@@ -62,7 +80,7 @@
       <section class="track track--tail" id="t-tail"></section>
     </main>
 
-    <button id="mute" class="mute" type="button" aria-pressed="false" aria-label="Mute music">♪</button>
+    <button id="mute" class="mute" type="button" aria-pressed="false" aria-label="Mute music"><span class="mute__glyph" aria-hidden="true">♪</span></button>
 
     <script type="module" src="/src/main.js"></script>
   </body>

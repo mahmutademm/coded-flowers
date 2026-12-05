@@ -26,6 +26,7 @@ import './styles.css';
 
 import { ensureFonts } from './core/glyphGrid.js';
 import { DEFAULT_SEED } from './core/noise.js';
+import { createStarfield } from './core/starfield.js';
 import { seg } from './core/ease.js';
 import * as audio from './audio.js';
 import * as Letters from './scenes/bouquetLetters.js';
@@ -165,6 +166,33 @@ function updateLayers() {
     if (s.key === 'fibers' && S.finale.fade >= 1) op = 0;
     applyOpacity(s, op);
   }
+  updateCards();
+}
+
+// ---------------------------------------------------------------- title cards
+// [in start, in end, out start, out end] in the scene's own p: fade in while the bouquet holds.
+const CARD_TIMING = {
+  letters: [0.58, 0.66, 0.92, 0.985],
+  growing: [0.84, 0.9, 0.95, 0.99],
+  fibers: [0.7, 0.78, 0.93, 0.985],
+};
+const cards = Object.fromEntries(
+  Object.keys(CARD_TIMING).map((k) => [k, { el: document.getElementById(`card-${k}`), k: -1 }]),
+);
+function updateCards() {
+  for (const key in cards) {
+    const c = cards[key];
+    if (!c.el) continue;
+    const [a, b, d, e] = CARD_TIMING[key];
+    const p = S[key].p;
+    let k = seg(p, a, b) * (1 - seg(p, d, e));
+    k = Math.round(k * 1000) / 1000;
+    if (k === c.k) continue;
+    c.k = k;
+    c.el.style.opacity = String(k);
+    c.el.style.visibility = k > 0.001 ? 'visible' : 'hidden';
+    c.el.style.transform = reducedMotion ? 'translate(-50%, 0)' : `translate(-50%, ${((1 - k) * 10).toFixed(2)}px)`;
+  }
 }
 
 function applyOpacity(s, op) {
@@ -225,6 +253,7 @@ function frame(now) {
   const t = (now - T0) / 1000;
   const dt = Math.min(0.1, lastT ? t - lastT : 1 / 60);
   lastT = t;
+  if (gateFx) drawGate(t);
   for (const def of SCENES) {
     const s = S[def.key];
     if (!s.active) continue;
@@ -235,39 +264,127 @@ function frame(now) {
   rafId = requestAnimationFrame(frame);
 }
 
-// ---------------------------------------------------------------- gate + mute (W1 expands)
-function openSite() {
-  const gate = document.getElementById('gate');
+// ---------------------------------------------------------------- gate, mute, replay
+const gate = document.getElementById('gate');
+const gateBtn = document.getElementById('gate-btn');
+const gateRetry = document.getElementById('gate-retry');
+const muteBtn = document.getElementById('mute');
+const scrollEl = document.getElementById('scroll');
+const introEl = document.getElementById('intro');
+const veil = document.getElementById('veil');
+let opened = false;
+let unlocking = false;
+
+// gate starfield: drawn by the main rAF loop until the gate is gone
+let gateFx = null;
+function setupGateStars() {
+  const c = document.getElementById('gate-stars');
+  if (!c) return;
+  const dpr = capDpr();
+  const w = innerWidth, h = innerHeight;
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const stars = gateFx ? gateFx.stars : createStarfield({ seed: DEFAULT_SEED ^ 0x9e3779b9, count: isMobile ? 110 : 190, maxAlpha: 0.7, sizeRange: [0.5, 1.5] });
+  gateFx = { ctx, w, h, stars };
+  drawGate(0);
+}
+function drawGate(t) {
+  const { ctx, w, h, stars } = gateFx;
+  ctx.clearRect(0, 0, w, h);
+  stars.draw(ctx, w, h, reducedMotion ? 0 : t * 0.8, 1);
+}
+
+function setInert(on) {
+  for (const el of [scrollEl, muteBtn, stage]) if (el) el.inert = on;
+}
+
+function openSite(instant = false) {
+  if (opened) return;
+  opened = true;
+  if (instant) gate.style.display = 'none';
   gate.classList.add('is-hidden');
-  setTimeout(() => (gate.style.display = 'none'), 1300);
+  setTimeout(() => {
+    gate.style.display = 'none';
+    gateFx = null;
+  }, 1300);
   document.body.classList.remove('is-locked');
+  document.body.classList.add('is-open');
+  setInert(false);
+  if (introEl && document.activeElement === gateBtn) introEl.focus({ preventScroll: true });
   ScrollTrigger.refresh();
 }
 
-function wireGate() {
-  const btn = document.getElementById('gate-btn');
-  btn.addEventListener('click', async () => {
-    try {
-      await audio.unlockAudio();
-    } catch (err) {
-      // TODO(W1): keep the gate visible and show "tap again" when play() rejects.
-      console.warn('[audio] unlock failed', err);
+function activateGate() {
+  if (opened || unlocking) return;
+  unlocking = true;
+  gate.classList.add('is-busy');
+  // unlockAudio() creates/resumes the AudioContext and calls play() synchronously, inside the gesture.
+  audio.unlockAudio().then((r) => {
+    unlocking = false;
+    gate.classList.remove('is-busy');
+    if (!r.ok) {
+      gateRetry.hidden = false;
+      return;
     }
     openSite();
   });
-  const mute = document.getElementById('mute');
-  mute.addEventListener('click', () => {
-    const m = mute.getAttribute('aria-pressed') !== 'true';
-    mute.setAttribute('aria-pressed', String(m));
-    mute.setAttribute('aria-label', m ? 'Unmute music' : 'Mute music');
-    mute.textContent = m ? '♪̸' : '♪';
-    audio.setMuted(m);
+}
+
+function setMuted(m) {
+  muteBtn.setAttribute('aria-pressed', String(m));
+  muteBtn.querySelector('.mute__glyph').textContent = m ? '♪̸' : '♪';
+  audio.setMuted(m);
+}
+
+function wireGate() {
+  gateBtn.addEventListener('click', activateGate);
+  // Enter / Space anywhere while the gate is up (the button itself handles its own keys)
+  document.addEventListener('keydown', (e) => {
+    if (opened || e.target === gateBtn) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activateGate();
+    }
   });
+  // start buffering on intent, or a moment after load (keeps the 6.5 MB file out of the page load)
+  for (const ev of ['pointerenter', 'pointerdown', 'touchstart']) gateBtn.addEventListener(ev, audio.preload, { once: true, passive: true });
+  const later = () => setTimeout(audio.preload, 2500);
+  if (document.readyState === 'complete') later();
+  else window.addEventListener('load', later, { once: true });
+
+  audio.onUnavailable(() => (muteBtn.hidden = true));
+  muteBtn.addEventListener('click', () => setMuted(muteBtn.getAttribute('aria-pressed') !== 'true'));
+  document.getElementById('finale-replay').addEventListener('click', replay);
+}
+
+/** Back to the top and re-arm every scene (the finale re-arms itself when its layer hides). */
+function replay(e) {
+  if (e) e.preventDefault();
+  veil.classList.add('is-on');
+  setTimeout(() => {
+    window.scrollTo(0, 0);
+    ScrollTrigger.update();
+    // finish the scrub tweens now so no layer flashes through its in-between states
+    for (const st of ScrollTrigger.getAll()) {
+      const tw = st.getTween && st.getTween();
+      if (tw) tw.progress(1);
+    }
+    updateLayers();
+    audio.settle(3);
+    document.body.classList.remove('is-open');
+    void document.body.offsetWidth; // restart the intro entrance
+    document.body.classList.add('is-open');
+    if (introEl) introEl.focus({ preventScroll: true });
+    setTimeout(() => veil.classList.remove('is-on'), 200);
+  }, reducedMotion ? 60 : 750);
 }
 
 // ---------------------------------------------------------------- solo harness
 async function runSolo(key) {
-  document.body.classList.add('is-solo');
+  document.body.classList.add('is-solo', `solo-${key}`);
+  if (FREEZE) document.body.classList.add('is-freeze');
   document.body.classList.remove('is-locked');
   const p = Math.min(1, Math.max(0, parseFloat(params.get('p') ?? '1')));
   const tEnd = parseFloat(params.get('t') ?? '2');
@@ -297,22 +414,41 @@ async function runSolo(key) {
 }
 
 // ---------------------------------------------------------------- boot
-window.__cf = { S, SCENES, stats, audio, soloReady: false, reducedMotion, isMobile };
+window.__cf = {
+  S,
+  SCENES,
+  stats,
+  audio,
+  soloReady: false,
+  reducedMotion,
+  isMobile,
+  freeze: FREEZE,
+  finale: () => (S.finale.scene.getState ? S.finale.scene.getState() : null),
+  replay: () => replay(),
+};
 window.addEventListener('resize', onResize);
+if (reducedMotion) document.body.classList.add('rm');
 
 async function boot() {
   measure();
   if (SOLO && S[SOLO]) return runSolo(SOLO);
 
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  window.scrollTo(0, 0);
   wireGate();
   wireScroll();
+  if (!params.has('skipgate')) {
+    setInert(true);
+    setupGateStars();
+    window.addEventListener('resize', () => gateFx && setupGateStars());
+  }
   // Preload during the gate: fonts, photos, and Bouquet I (first thing on screen).
   for (const def of SCENES) if (typeof def.mod.preload === 'function') def.mod.preload();
   await ensureFonts();
   ScrollTrigger.refresh();
   ensureInit('letters');
   rafId = requestAnimationFrame(frame);
-  if (params.has('skipgate')) openSite();
+  if (params.has('skipgate')) openSite(true);
 }
 
 boot();

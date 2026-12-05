@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-05T21:43:05.615Z",
+        "reason": "model triage (W1): index.html holds no type sizes; styles.css sets h1 clamp(2.6rem,7.4vw,6.6rem) vs card 1.55rem vs mono labels 0.72rem (>1.25x steps); h1/h2 sit in separate full-screen scenes"
+      }
+    ]
+  }
+}

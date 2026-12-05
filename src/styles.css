@@ -1,9 +1,15 @@
-/* Base styles. W1 (shell) owns this file and polishes gate / intro / cards / finale / mute. */
+/* Shell styles (W1): gate, intro, title cards, finale UI, mute, veil. */
 :root {
   --cream: #f6efe4;
+  --cream-dim: #b9b2a8; /* 9.6:1 on black */
+  --gray: #9aa0a6; /* 7.9:1 on black */
+  --pink: #ff8fc4;
   --pink-glow: rgba(255, 105, 180, 0.35);
+  --gold: #ffd27a;
+  --leaf: #8bc34a;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 *,
@@ -19,10 +25,19 @@ body {
   color: var(--cream);
 }
 
+html {
+  scrollbar-width: none;
+}
+html::-webkit-scrollbar {
+  display: none;
+}
+
 body {
   font-family: var(--serif);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body.is-locked {
@@ -30,46 +45,143 @@ body.is-locked {
   height: 100svh;
 }
 
-/* ---------- gate */
+::selection {
+  background: rgba(255, 143, 196, 0.35);
+  color: #fff;
+}
+
+/* ================================================================ gate */
 .gate {
   position: fixed;
   inset: 0;
   z-index: 50;
   background: #000;
-  display: grid;
-  place-items: center;
+  transition: opacity 1.2s ease;
+}
+.gate::before {
+  /* a faint warm bloom behind the words */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(40rem 26rem at 50% 50%, rgba(255, 105, 180, 0.07), transparent 70%);
+  pointer-events: none;
 }
 .gate__stars {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  display: block;
 }
 .gate__btn {
-  position: relative;
+  position: absolute;
+  inset: 0;
   display: grid;
-  gap: 1rem;
-  justify-items: center;
+  place-items: center;
+  width: 100%;
+  margin: 0;
+  padding: 2rem;
   background: none;
   border: 0;
   color: var(--cream);
-  font: italic 400 clamp(1.3rem, 3.2vw, 2rem) / 1.2 var(--serif);
+  font: inherit;
   cursor: pointer;
-  padding: 2rem;
+  outline: none;
+}
+.gate__inner {
+  display: grid;
+  justify-items: center;
+  gap: 1.6rem;
+  padding: 1.6rem 2rem;
+  border-radius: 1.25rem;
+  outline: 1px solid transparent;
+  outline-offset: 0.25rem;
+  transition: outline-color 0.3s ease, outline-offset 0.3s var(--ease-out);
+  animation: gate-in 1.6s var(--ease-out) both;
+}
+.gate__btn:focus-visible .gate__inner {
+  outline-color: rgba(246, 239, 228, 0.55);
+  outline-offset: 0.75rem;
 }
 .gate__flower {
-  font-family: var(--mono);
+  display: block;
+  white-space: pre;
+  font: 400 clamp(15px, 1.35vw, 19px) / 1.12 var(--mono);
+  text-align: left;
+  color: var(--pink);
+  transform-origin: 50% 40%;
+  animation: bloom-pulse 3.6s ease-in-out infinite;
+}
+.gate__flower .c {
+  color: var(--gold);
+}
+.gate__flower .s {
+  color: #6fae5a;
+}
+.gate__flower .l {
+  color: var(--leaf);
+}
+.gate__line {
+  display: block;
+  font: italic 400 clamp(1.45rem, 3.4vw, 2.25rem) / 1.2 var(--serif);
+  letter-spacing: 0.005em;
+  text-wrap: balance;
+  max-width: 18em;
+}
+.gate__line .nb {
+  white-space: nowrap;
+}
+.gate__dash {
+  color: var(--cream-dim);
   font-style: normal;
-  font-size: 1.4rem;
-  color: #ff8fc4;
+}
+.gate__retry {
+  font: 400 0.8rem / 1 var(--mono);
+  letter-spacing: 0.18em;
+  color: var(--pink);
+  animation: retry-in 0.5s var(--ease-out) both;
 }
 .gate.is-hidden {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 1.2s ease;
+}
+.gate.is-busy .gate__btn {
+  cursor: progress;
 }
 
-/* ---------- stage */
+@keyframes gate-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+@keyframes bloom-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.82;
+    text-shadow: 0 0 0 rgba(255, 105, 180, 0);
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+    text-shadow: 0 0 14px rgba(255, 105, 180, 0.55);
+  }
+}
+@keyframes retry-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* ================================================================ stage */
 .stage {
   position: fixed;
   inset: 0 0 auto 0;
@@ -87,103 +199,447 @@ body.is-locked {
   opacity: 0;
   visibility: hidden;
 }
+
+/* ---------- title cards (opacity / transform driven from main.js) */
 .card {
   position: absolute;
   left: 50%;
-  bottom: max(6svh, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
-  font: italic 400 clamp(1rem, 2.2vw, 1.4rem) / 1 var(--serif);
-  letter-spacing: 0.02em;
+  bottom: max(5.5svh, calc(env(safe-area-inset-bottom) + 1rem));
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  white-space: nowrap;
   color: var(--cream);
   opacity: 0;
-  white-space: nowrap;
+  visibility: hidden;
+  transform: translate(-50%, 10px);
   pointer-events: none;
+  text-shadow: 0 0 18px #000, 0 0 6px #000;
+  will-change: opacity, transform;
+}
+.card__num {
+  font: 400 0.72rem / 1 var(--mono);
+  letter-spacing: 0.22em;
+  text-transform: lowercase;
+  color: var(--cream-dim);
+}
+.card__rule {
+  align-self: center;
+  width: 2.2rem;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(246, 239, 228, 0.55), transparent);
+}
+.card__name {
+  font: italic 400 clamp(1.15rem, 2.1vw, 1.55rem) / 1 var(--serif);
+  letter-spacing: 0.01em;
 }
 
+/* ---------- finale */
 .finale-ui {
   position: absolute;
   inset: 0;
   display: grid;
   place-content: center;
   justify-items: center;
-  gap: 1.5rem;
+  gap: clamp(1.6rem, 4svh, 2.6rem);
   padding: 0 6vw;
   text-align: center;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 .finale-line {
   margin: 0;
-  font: 400 clamp(2.2rem, 6vw, 5.5rem) / 1.05 var(--serif);
+  max-width: 13.5em;
+  font: 400 clamp(2.2rem, 6vw, 5.5rem) / 1.06 var(--serif);
+  letter-spacing: -0.005em;
   color: var(--cream);
   text-shadow: 0 0 24px var(--pink-glow);
+  text-wrap: balance;
 }
 .finale-line em {
   font-style: italic;
 }
-.finale-heart {
-  margin: 0;
-  font: 400 10px / 1.1 var(--mono);
-  color: #ff8fc4;
+/* scramble-resolve: the real letter keeps the layout (transparent until it locks); the cycling glyph is
+   drawn over it from data-g, so the line never reflows while it resolves. */
+.finale-line .ch {
+  position: relative;
+  color: transparent;
+  text-shadow: none;
+  transition: color 0.35s ease, text-shadow 0.9s ease;
 }
-.finale-replay {
+.finale-line .ch::after {
+  content: attr(data-g);
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -46%);
+  font: 400 0.46em / 1 var(--mono);
+  font-style: normal;
+  color: var(--pink);
+  opacity: 0.85;
+  text-shadow: 0 0 10px rgba(255, 105, 180, 0.6);
+  pointer-events: none;
+}
+.finale-line .ch.is-wait::after {
+  content: '';
+}
+.finale-line .ch.is-done {
   color: var(--cream);
-  font: 400 0.9rem var(--mono);
-  opacity: 0.7;
+  text-shadow: 0 0 24px var(--pink-glow);
+}
+.finale-line .ch.is-done::after {
+  content: '';
+}
+.finale-line.is-fade {
+  opacity: 0;
+  transition: opacity 1.6s ease;
+}
+.finale-line.is-fade.is-in {
+  opacity: 1;
 }
 
-/* ---------- scroll content */
+.finale-after {
+  display: grid;
+  justify-items: center;
+  gap: 1.1rem;
+}
+.finale-after[hidden] {
+  display: none;
+}
+.finale-heart {
+  margin: 0;
+  font: 400 8px / 1.02 var(--mono);
+  text-align: left;
+  color: var(--pink);
+  text-shadow: 0 0 10px rgba(255, 105, 180, 0.55);
+  transform-origin: 50% 55%;
+}
+.finale-heart i {
+  font-style: normal;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+.finale-heart.is-in i.e {
+  opacity: 1;
+}
+.finale-heart.is-in i.f {
+  opacity: 0.5;
+}
+.finale-heart.is-beat {
+  animation: heartbeat 2.4s ease-in-out infinite;
+}
+.finale-replay {
+  position: relative;
+  display: inline-block;
+  padding: 0.7rem 1rem;
+  min-height: 44px;
+  color: var(--cream-dim);
+  font: 400 0.82rem / 1.3 var(--mono);
+  letter-spacing: 0.14em;
+  text-decoration: none;
+  border-radius: 0.5rem;
+  pointer-events: auto;
+  transition: color 0.3s ease;
+}
+.finale-replay::after {
+  content: '';
+  position: absolute;
+  left: 1rem;
+  right: 1rem;
+  bottom: 0.55rem;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.35;
+  transform-origin: left;
+  transition: opacity 0.3s ease;
+}
+.finale-replay:hover,
+.finale-replay:focus-visible {
+  color: var(--cream);
+}
+.finale-replay:hover::after {
+  opacity: 0.8;
+}
+.finale-replay:focus-visible {
+  outline: 1px solid rgba(246, 239, 228, 0.6);
+  outline-offset: 2px;
+}
+.finale-after.is-in {
+  animation: after-in 1.4s var(--ease-out) both;
+}
+
+@keyframes heartbeat {
+  0%,
+  60%,
+  100% {
+    transform: scale(1);
+  }
+  10% {
+    transform: scale(1.07);
+  }
+  20% {
+    transform: scale(1.01);
+  }
+  30% {
+    transform: scale(1.05);
+  }
+}
+@keyframes after-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* black veil for the replay jump */
+.veil {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.7s ease;
+}
+.veil.is-on {
+  opacity: 1;
+}
+
+/* ================================================================ scroll content */
 .scroll {
   position: relative;
   z-index: 2;
   pointer-events: none;
 }
 .intro {
+  position: relative;
   height: 100svh;
   display: grid;
   place-content: center;
   justify-items: center;
   text-align: center;
   padding: 0 6vw;
+  outline: none;
 }
 .intro__title {
   margin: 0;
-  font: 400 clamp(2.4rem, 7vw, 6rem) / 1.05 var(--serif);
   display: grid;
+  gap: 0.08em;
+  font: 400 clamp(2.6rem, 7.4vw, 6.6rem) / 1.02 var(--serif);
+  letter-spacing: -0.012em;
+  text-shadow: 0 0 30px rgba(0, 0, 0, 0.9);
+}
+.intro__title em {
+  font-style: italic;
+}
+.intro__l1 {
+  justify-self: start;
+  margin-left: -0.35em;
+}
+.intro__l2 {
+  justify-self: end;
+  margin-right: -0.4em;
+}
+@media (max-width: 640px) {
+  .intro__title {
+    font-size: clamp(2.5rem, 11vw, 3.4rem);
+    gap: 0.12em;
+  }
+  .intro__l1,
+  .intro__l2 {
+    justify-self: center;
+    margin: 0;
+    text-wrap: balance;
+  }
+}
+.intro__l2 em {
+  color: var(--pink);
+  text-shadow: 0 0 28px rgba(255, 105, 180, 0.4);
 }
 .intro__hint {
-  margin-top: 3rem;
-  font: 400 0.8rem / 1.2 var(--mono);
-  color: #9aa0a6;
+  position: absolute;
+  left: 50%;
+  bottom: max(5svh, calc(env(safe-area-inset-bottom) + 1rem));
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  font: 400 0.72rem / 1 var(--mono);
+  letter-spacing: 0.24em;
+  color: var(--gray);
 }
-.track {
-  /* height set from main.js SCENES config */
+.intro__hint-word {
+  padding-left: 0.24em; /* optically recentre the tracked word */
 }
+.intro__drip {
+  display: grid;
+  justify-items: center;
+  line-height: 1.05;
+  letter-spacing: 0;
+}
+.intro__drip i {
+  font-style: normal;
+  opacity: 0.25;
+  animation: drip 2.2s ease-in-out infinite;
+}
+.intro__drip i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.intro__drip i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+.intro__drip i:nth-child(4) {
+  animation-delay: 0.54s;
+  color: var(--cream-dim);
+}
+@keyframes drip {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  30% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 0.22;
+  }
+}
+
+/* intro entrance after the gate opens */
+.intro__l1,
+.intro__l2,
+.intro__hint {
+  opacity: 0;
+}
+body.is-open .intro__l1,
+body.is-open .intro__l2 {
+  animation: line-in 1.8s var(--ease-out) both;
+}
+body.is-open .intro__l2 {
+  animation-delay: 0.55s;
+}
+body.is-open .intro__hint {
+  animation: fade-in 1.4s ease 1.5s both;
+}
+@keyframes line-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.25em);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .track--tail {
   height: 100svh;
 }
 
-/* ---------- mute */
+/* ================================================================ mute */
 .mute {
   position: fixed;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
   z-index: 60;
+  display: grid;
+  place-items: center;
   width: 44px;
   height: 44px;
+  padding: 0;
   border-radius: 50%;
-  border: 1px solid rgba(246, 239, 228, 0.25);
-  background: rgba(0, 0, 0, 0.5);
-  color: var(--cream);
-  font: 400 18px / 1 var(--mono);
+  border: 1px solid rgba(246, 239, 228, 0.22);
+  background: rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: var(--cream-dim);
+  font: 400 17px / 1 var(--mono);
   cursor: pointer;
+  opacity: 0.75;
+  transition: opacity 0.3s ease, color 0.3s ease, border-color 0.3s ease, visibility 0s linear 0s;
+}
+.mute:hover {
+  opacity: 1;
+  color: var(--cream);
+  border-color: rgba(246, 239, 228, 0.45);
+}
+.mute:focus-visible {
+  opacity: 1;
+  color: var(--cream);
+  outline: 2px solid var(--cream);
+  outline-offset: 3px;
+}
+.mute[aria-pressed='true'] {
+  color: var(--gray);
+}
+.mute__glyph {
+  display: block;
+  transform: translateY(-1px);
+}
+body.is-locked .mute,
+.mute[hidden] {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.3s ease, visibility 0s linear 0.3s;
 }
 
-/* Solo/debug harness: show only the solo layer, no gate or scroll content. */
+/* ================================================================ reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .gate__flower,
+  .intro__drip i,
+  .finale-heart.is-beat {
+    animation: none;
+  }
+  .gate__inner,
+  body.is-open .intro__l1,
+  body.is-open .intro__l2,
+  body.is-open .intro__hint {
+    animation-name: fade-in;
+  }
+  .intro__drip i {
+    opacity: 0.7;
+  }
+}
+body.rm .gate__flower,
+body.rm .intro__drip i,
+body.rm .finale-heart.is-beat {
+  animation: none;
+}
+body.rm .gate__inner,
+body.rm.is-open .intro__l1,
+body.rm.is-open .intro__l2,
+body.rm.is-open .intro__hint {
+  animation-name: fade-in;
+}
+body.rm .intro__drip i {
+  opacity: 0.7;
+}
+
+/* ================================================================ solo/debug harness */
+/* Show only the solo layer: no gate or scroll content. The finale solo keeps its DOM line. */
 body.is-solo .gate,
 body.is-solo .scroll,
 body.is-solo .mute,
 body.is-solo .card,
-body.is-solo .finale-ui {
+body.is-solo:not(.solo-finale) .finale-ui {
   display: none;
+}
+/* ?freeze screenshots: no CSS transitions/animations, so DOM state matches the stepped tick() clock */
+body.is-freeze *,
+body.is-freeze *::before,
+body.is-freeze *::after {
+  transition: none !important;
+  animation: none !important;
 }

@@ -6,3 +6,12 @@ Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + so
 - Scaffolded Vite project in project root; core/* written; stubs; main.js fixed-stage wiring; scripts/shot.mjs harness.
 - Playwright Chromium system libs extracted (no sudo) into ~/.local/pwlibs; scripts/browser.mjs sets LD_LIBRARY_PATH.
 - Fixed petalUV non-convergence bug (polygon vs uv mismatch 7% -> 0.1%).
+
+## Phase 1 — spawned 2026-12-05
+- W1 Shell: claude-agent 4218db95, opus high, -p auto. Brief docs/briefs/W1-shell.md
+- W3 Bouquet II: claude-agent f4478a6e, opus high, -p auto. Brief docs/briefs/W3-growing.md
+- W2 Bouquet I: codex 3d1575d7, gpt-6.1-sol high, danger-full-access (user-approved after classifier block). Brief W2-letters.md
+- W4 Photos+Transition+III: codex 491f0bc2, gpt-6-astra xhigh, danger-full-access (user-approved). Brief W4-fibers.md
+- 16:36 W3 DONE: bouquetGrowing.js, 0 console errors, tick ~1.6ms. Lead verified shots/lead/growing-*. Minor polish idea: lily petals read a bit chaotic. Agent kept open.
+- 16:38 W2 round 1 done (tick ~1.9ms, 0 errors) but lead review: lilies not legible, dull colors, center hole. Sent revision round 2.
+- 16:40 W4 round 1 DONE: owner photo only (IMG.LY bg removal in /tmp, mask cached in assets-src/photos/stargazers-mask.png - gitignored), fibers excellent, tick ~1.1ms. Sent polish: desktop scale up, streaks more visible.
