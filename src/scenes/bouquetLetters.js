@@ -19,7 +19,7 @@
 //   (snapped to device pixels so glyphs stay crisp), then ~3% shimmer glyph swaps on top.
 // - reduced motion: settled layers with a simple fade on p; no assemble, sway or shimmer.
 import {
-  Affine, lilyFlower, petalUV, leafBladePoints, fitBBox, makePoly, inPoly, unionBBox, quadPoint, bboxOf,
+  Affine, lilyFlower, lilyPetalPoints, petalUV, leafBladePoints, fitBBox, makePoly, inPoly, unionBBox, quadPoint, bboxOf,
 } from '../core/geometry.js';
 import { GlyphGrid, GlyphBatch, RAMP, RAMP_INDEX, ensureFonts, setupCanvas, createLayer, charOf } from '../core/glyphGrid.js';
 import { makeRng, makeNoise } from '../core/noise.js';
@@ -37,7 +37,7 @@ const COLORS = {
 const THROAT = [255, 247, 196];
 const FRECKLED = new Set(['crimson', 'pink']);
 const ASSEMBLE_END = 0.55;
-const BACKING = 0.18;
+let BACKING = 0.18;
 const HOLD_FPS = 15; // the settled bouquet redraws (sway + shimmer + twinkle) at this rate
 const SHIMMER_FRAC = 0.04; // cells swapped per redraw (≈ 2.5–3% of lit cells per 60 fps frame-equivalent)
 
@@ -98,7 +98,10 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   function buildGeometry() {
     const portrait = w / h < 0.8;
     const gr = rng.fork(portrait ? 'portrait' : 'wide');
-    const flowers = LAYOUT.map(([x, y, L, color], id) => {
+    // layout centroid: every lily is pulled 8% toward it to close the gaps inside the dome
+    const mx = LAYOUT.reduce((a, l) => a + l[0], 0) / LAYOUT.length, my = LAYOUT.reduce((a, l) => a + l[1], 0) / LAYOUT.length;
+    const flowers = LAYOUT.map(([x0, y0, L, color], id) => {
+      const x = mx + (x0 - mx) * 0.92, y = my + (y0 - my) * 0.92;
       const cx = (portrait ? 0.52 : 0.8) * x, cy = (portrait ? 1.22 : 0.8) * y, LL = (portrait ? 1.06 : 1.18) * L;
       const r = gr.fork(`lily-${id}`);
       const f = lilyFlower({
@@ -131,7 +134,39 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       leaves.push({ m, params, spread });
     }
     leaves.sort((a, b) => b.spread - a.spread); // outer blades at the back
-    return { flowers, stems, leaves, portrait };
+
+    // back filler inside the dome (drawn behind every lily): outward-pointing leaves + closed buds,
+    // so no black voids show between the blooms
+    const fr = gr.fork('filler');
+    const ccx = flowers.reduce((a, f) => a + f.center[0], 0) / flowers.length;
+    const ccy = flowers.reduce((a, f) => a + f.center[1], 0) / flowers.length;
+    const meanL = flowers.reduce((a, f) => a + f.L, 0) / flowers.length;
+    const filler = [];
+    // backmost: a dim foliage mass filling the dome's interior
+    const spanX = Math.max(...flowers.map((f) => Math.abs(f.center[0] - ccx)));
+    const spanY = Math.max(...flowers.map((f) => Math.abs(f.center[1] - ccy)));
+    filler.push({ kind: 'foliage', cx: ccx, cy: ccy, rx: spanX * 0.85, ry: spanY * 0.8 });
+    for (let k = 0; k < 20; k++) {
+      const a = (k / 20) * Math.PI * 2 + fr.range(-0.2, 0.2);
+      const rad = fr.range(0.05, 0.55);
+      const ox = ccx + Math.cos(a) * rad * spanX, oy = ccy + Math.sin(a) * rad * spanY;
+      const L = meanL * fr.range(0.9, 1.35) * (portrait ? 0.75 : 1);
+      // local blade tip is (0,-L): rotate so it points away from the centroid
+      const rot = Math.atan2(Math.cos(a), -Math.sin(a)) + fr.range(-0.35, 0.35);
+      const m = new Affine().translate(ox, oy).rotate(rot);
+      filler.push({ kind: 'leaf', m, params: { L, W: L * fr.range(0.13, 0.17), bend: fr.range(-0.15, 0.15) } });
+    }
+    const budColors = ['pink', 'cream', 'peach', 'gold', 'crimson', 'pink'];
+    for (let k = 0; k < budColors.length; k++) {
+      const a = fr.range(0, Math.PI * 2);
+      const rad = fr.range(0.45, 0.85);
+      const ox = ccx + Math.cos(a) * rad * spanX, oy = ccy + Math.sin(a) * rad * spanY;
+      const L = meanL * fr.range(0.55, 0.7);
+      const rot = Math.atan2(Math.cos(a), -Math.sin(a)) * 0.6 + fr.range(-0.3, 0.3); // buds lean upward-out
+      const m = new Affine().translate(ox, oy).rotate(rot);
+      filler.push({ kind: 'bud', m, params: { L, W: L * 0.16, curl: 0, back: 0 }, col: COLORS[budColors[k]] });
+    }
+    return { flowers, stems, leaves, filler, portrait };
   }
 
   /* ------------------------------------------------------------ raster helpers */
@@ -276,6 +311,18 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   function rasterBase(geo, fit) {
     const fa = fit.affine, finv = fa.invert();
     const parts = [];
+    for (const fl of geo.filler) {
+      if (fl.kind === 'foliage') {
+        const c0 = fa.apply(fl.cx, fl.cy, [0, 0]);
+        const rx = fl.rx * fit.s, ry = fl.ry * fit.s;
+        const poly = makePoly([c0[0] - rx, c0[1] - ry, c0[0] + rx, c0[1] - ry, c0[0] + rx, c0[1] + ry, c0[0] - rx, c0[1] + ry]);
+        parts.push({ kind: 'foliage', cx: c0[0], cy: c0[1], rx, ry, poly, bbox: poly.bbox });
+        continue;
+      }
+      const local = fl.kind === 'bud' ? lilyPetalPoints({ ...fl.params, n: 12 }) : leafBladePoints({ ...fl.params, n: 16 });
+      const pts = fa.applyFlat(fl.m.applyFlat(local));
+      parts.push({ kind: fl.kind, inv: fl.m.invert().multiply(finv), params: fl.params, bbox: bboxOf(pts), poly: makePoly(pts), col: fl.col, dim: 0.72 });
+    }
     for (const lf of geo.leaves) {
       const pts = fa.applyFlat(lf.m.applyFlat(leafBladePoints({ ...lf.params, n: 16 })));
       parts.push({ kind: 'leaf', inv: lf.m.invert().multiply(finv), params: lf.params, bbox: bboxOf(pts), poly: makePoly(pts) });
@@ -295,8 +342,26 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
           if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
           if (!inPoly(x, y, q.poly)) continue;
           const j = jit(c, r, 77);
-          if (q.kind === 'stem') {
+          if (q.kind === 'foliage') {
+            // soft-edged ellipse of dark leafy texture (sits behind everything)
+            const ex = (x - q.cx) / q.rx, ey = (y - q.cy) / q.ry;
+            const e = ex * ex + ey * ey + noise.n2(x * 0.05, y * 0.05) * 0.18;
+            if (e > 1) continue;
+            const v = 0.5 + 0.5 * noise.n2(x * 0.03 + 11, y * 0.045);
+            const color = scale(mixRgb([20, 66, 32], [64, 128, 56], v), 0.55 + j * 0.15);
+            const ch = v > 0.62 ? '/\\|'[Math.floor(j * 3)] : glyphAt(0.45 + 0.35 * v);
+            lput(Lc, c, r, ch, clampC(color), k);
+          } else if (q.kind === 'stem') {
             lput(Lc, c, r, '|!/l'[Math.floor(j * 4)], mixRgb([47, 125, 50], [139, 195, 74], j * 0.7), k);
+          } else if (q.kind === 'bud') {
+            // closed lily bud: green base blushing into its flower color toward the tip
+            q.inv.apply(x, y, local);
+            const res = petalUV(local[0], local[1], q.params, uv);
+            if (!res) continue;
+            const { t, d } = res;
+            let color = mixRgb([96, 168, 70], q.col.tip, smoothstep(0.3, 0.75, t));
+            color = scale(color, (0.7 + 0.3 * (1 - d * d)) * (d > 0.8 ? 0.7 : 1) * q.dim * (0.92 + j * 0.16));
+            lput(Lc, c, r, d < 0.12 ? '|' : glyphAt(0.62 + 0.3 * (1 - d) + j * 0.05), clampC(color), k);
           } else {
             q.inv.apply(x, y, local);
             const P = q.params;
@@ -304,7 +369,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
             const hw = P.W * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.85)), 0.9) * (1 - 0.25 * t);
             const rib = clamp01(Math.abs(local[0] - P.bend * P.L * t * t) / Math.max(0.01, hw));
             let color = mixRgb([30, 104, 44], [146, 214, 84], clamp01(0.15 + 0.8 * (1 - rib * rib) - 0.2 * t));
-            color = scale(color, (rib > 0.85 ? 0.7 : 1) * (0.88 + j * 0.16));
+            color = scale(color, (rib > 0.85 ? 0.7 : 1) * (0.88 + j * 0.16) * (q.dim || 1));
             const ch = rib < 0.12 ? '|' : glyphAt(0.6 + 0.3 * (1 - rib) + j * 0.06);
             lput(Lc, c, r, ch, clampC(color), k);
           }
@@ -319,11 +384,13 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   function rebuild() {
     const mobile = isMobile || w <= 760;
     grid.configure(w, h, dpr, mobile ? 5.5 : 7.5);
+    BACKING = mobile ? 0.24 : 0.18; // tiny glyphs leave more black between them
     const geo = buildGeometry();
     // fit everything (petal polys + leaves + stems) into ~84% of the viewport
     const boxes = [];
     for (const f of geo.flowers) boxes.push(f.bbox);
     for (const lf of geo.leaves) boxes.push(bboxOf(lf.m.applyFlat(leafBladePoints({ ...lf.params, n: 8 }))));
+    for (const fl of geo.filler) if (fl.m) boxes.push(bboxOf(fl.m.applyFlat(leafBladePoints({ ...fl.params, n: 8 }))));
     const fit = fitBBox(unionBBox(boxes), w, h, geo.portrait ? 0.88 : 0.86, { offsetY: h * 0.01 });
 
     const locals = [{ Lc: rasterBase(geo, fit), flower: null }];
