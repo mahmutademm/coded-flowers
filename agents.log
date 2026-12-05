@@ -29,7 +29,7 @@ Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + so
 
 ## Paused (lead usage limit reached)
 Next:
-1. Await W1 (claude 4218db95): design-review items #1-4,#10-15 (index.html, main.js, styles.css, finale.js). Review its report, check shots, commit.
+1. DONE: W1 design-review round committed (lead has not visually verified yet).
 2. Visually check shots/lead9 (transition p0.1/0.7, fibers p1 both viewports). Optional: lower BACK (0.45) in photoToAscii.js if ASCII looks too photo-like.
 3. Re-run QA: node qa/qa.mjs (judge intro->Bouquet I black-stretch visually; threshold 0.3% vs 0.24%).
 4. Deploy: gh repo create coded-flowers --public --source=. --remote=origin --push; npx vercel link; confirm with owner before npx vercel --prod; connect Git; verify curl + qa.mjs --url <live>; README live URL; report.
