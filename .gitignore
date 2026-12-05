@@ -1,0 +1,10 @@
+node_modules
+dist
+.vercel
+assets-src/
+.env*
+shots/
+qa-results/
+*.log
+!agents.log
+.DS_Store

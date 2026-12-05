@@ -1,0 +1,8 @@
+# agents.log — Coded Flowers
+Session goal: build + deploy the Coded Flowers love-gift site per docs/prds/coded-flowers.md.
+Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + sourced (Wikimedia/other licensed, no Pinterest unless licensed); music credit as-is; repo coded-flowers PUBLIC.
+
+## Phase 0 (lead) — done
+- Scaffolded Vite project in project root; core/* written; stubs; main.js fixed-stage wiring; scripts/shot.mjs harness.
+- Playwright Chromium system libs extracted (no sudo) into ~/.local/pwlibs; scripts/browser.mjs sets LD_LIBRARY_PATH.
+- Fixed petalUV non-convergence bug (polygon vs uv mismatch 7% -> 0.1%).
