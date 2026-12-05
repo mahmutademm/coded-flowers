@@ -1,307 +1,588 @@
-// Bouquet I — a bouquet painted entirely with seeded, individually shaded characters.
+// Bouquet I — "Lilies in Letters" (spec §4, §5.1). Owner: W3 (rework of W2's version).
+//
+// A dome of ten lilies painted with tiny bold glyphs, each lily a solid six-point star.
+//
+// Pipeline (once per resize)
+// 1. Geometry: lilies (core lilyFlower), stems + leaf blades, fitted to ~84% of the viewport.
+// 2. Every lily is rasterized ON ITS OWN into a small cell list (its petals are never carved away by
+//    other lilies). Inside a lily: throat disc, 3 outer sepals, 3 inner petals, stamens on top.
+//    Stems + leaves form one more "base" layer behind all lilies.
+// 3. Layers are composited back -> front into the GlyphGrid (top owner per cell). Where a lily's edge
+//    lies over something behind it, that edge cell is darkened (1-cell outline on the FRONT petal).
+//    The composite drives the color palette (quantizer), the particle targets and the shimmer.
+// 4. Each layer is baked to its own small offscreen canvas with a black backing under its glyphs,
+//    so at draw time a lily simply occludes whatever is behind it.
+//
+// Per frame
+// - p < 0.55: particles-as-cells assemble from scattered positions (alpha-bucketed batches).
+// - p >= 0.55: starfield + layers drawn back -> front, each lily offset by a slow simplex sway
+//   (snapped to device pixels so glyphs stay crisp), then ~3% shimmer glyph swaps on top.
+// - reduced motion: settled layers with a simple fade on p; no assemble, sway or shimmer.
 import {
-  Affine, lilyFlower, petalUV, leafBladePoints, fitBBox, buildOwnerMap,
-  makePoly, inPoly, unionBBox, quadPoint,
+  Affine, lilyFlower, petalUV, leafBladePoints, fitBBox, makePoly, inPoly, unionBBox, quadPoint, bboxOf,
 } from '../core/geometry.js';
-import {
-  GlyphGrid, GlyphBatch, CellParticles, RAMP, RAMP_INDEX,
-  ensureFonts, setupCanvas, createLayer,
-} from '../core/glyphGrid.js';
+import { GlyphGrid, GlyphBatch, RAMP, RAMP_INDEX, ensureFonts, setupCanvas, createLayer, charOf } from '../core/glyphGrid.js';
 import { makeRng, makeNoise } from '../core/noise.js';
-import { mixRgb, shiftLightness } from '../core/color.js';
-import { clamp01, smoothstep } from '../core/ease.js';
+import { mixRgb } from '../core/color.js';
+import { clamp01, smoothstep, seg, easeOutCubic } from '../core/ease.js';
 import { createStarfield } from '../core/starfield.js';
 
 const COLORS = {
-  crimson: [255, 24, 65], pink: [255, 43, 170], peach: [255, 144, 113],
-  cream: [255, 251, 232], gold: [255, 216, 33],
+  crimson: { tip: [226, 18, 52], deep: [150, 6, 34] },
+  pink: { tip: [255, 52, 168], deep: [196, 22, 120] },
+  peach: { tip: [255, 156, 108], deep: [240, 108, 74] },
+  cream: { tip: [255, 232, 206], deep: [246, 182, 168] },
+  gold: { tip: [255, 198, 28], deep: [232, 148, 10] },
 };
+const THROAT = [255, 247, 196];
+const FRECKLED = new Set(['crimson', 'pink']);
+const ASSEMBLE_END = 0.55;
+const BACKING = 0.18;
 
-// Thin polygons keep stems and stamens in the same painter's owner map as the petals.
+// Landscape layout in design units: [cx, cy, L, color]. Index = id; DRAW_ORDER = back -> front.
+const LAYOUT = [
+  [-175, -195, 100, 'cream'],
+  [-5, -268, 100, 'peach'],
+  [168, -205, 100, 'gold'],
+  [262, -40, 96, 'pink'],
+  [-262, -30, 96, 'gold'],
+  [-8, -105, 124, 'crimson'],
+  [-150, 62, 118, 'pink'],
+  [148, 55, 116, 'cream'],
+  [222, 205, 92, 'crimson'],
+  [-12, 192, 116, 'peach'],
+];
+const DRAW_ORDER = [1, 0, 2, 4, 3, 5, 6, 7, 8, 9];
+
+// Thin polygon around a polyline (stems).
 function ribbon(points, radius) {
   const left = [], right = [];
   for (let k = 0; k < points.length; k += 2) {
     const a = Math.max(0, k - 2), b = Math.min(points.length - 2, k + 2);
     const dx = points[b] - points[a], dy = points[b + 1] - points[a + 1];
-    const length = Math.hypot(dx, dy) || 1;
-    left.push(points[k] - dy / length * radius, points[k + 1] + dx / length * radius);
-    right.unshift(points[k + 1] - dx / length * radius);
-    right.unshift(points[k] + dy / length * radius);
+    const len = Math.hypot(dx, dy) || 1;
+    left.push(points[k] - (dy / len) * radius, points[k + 1] + (dx / len) * radius);
+    right.unshift(points[k + 1] - (dx / len) * radius);
+    right.unshift(points[k] + (dy / len) * radius);
   }
   return makePoly([...left, ...right]);
 }
+
+function slopeChar(dx, dy) {
+  const a = (Math.abs(Math.atan2(dy, dx)) * 180) / Math.PI;
+  if (a > 66 && a < 114) return '|';
+  if (a < 22 || a > 158) return '-';
+  return dx * dy < 0 ? '/' : '\\';
+}
+
+const scale = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+const clampC = (c) => [Math.max(0, Math.min(255, c[0])), Math.max(0, Math.min(255, c[1])), Math.max(0, Math.min(255, c[2]))];
 
 export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   const rng = makeRng(seed).fork('letters');
   const noise = makeNoise(rng.fork('surface').seed);
   const stars = createStarfield({ seed: rng.fork('sky').seed, count: 120, maxAlpha: 0.34 });
-  const grid = new GlyphGrid({ maxColors: 64, weight: 700, lineHeight: 1 });
+  const grid = new GlyphGrid({ maxColors: 96, weight: 700, lineHeight: 1 });
   const batch = new GlyphBatch();
-  let ctx, w = 0, h = 0, p = 0, shapes = [], flowers = [], owners;
-  let particles, particleStyles, liveLayer, liveCodes, liveKeys, lit = [], dirty;
-  let jitter, sparkle, nextSway = -1, frame = 0, wasHolding = false;
+  const backBatch = new GlyphBatch(); // reused as a per-bucket rect list for shimmer backings
+  let ctx = null, w = 0, h = 0, dpr = 1, p = 0;
+  let layers = []; // [{ id, canvas, x0, y0, cells:Int32Array, codes, keys, flower }] base first, then DRAW_ORDER
+  let compLayer = null; // Int16Array: layer index owning each composite cell (-1 none)
+  let lit = null, sparkle = null, frame = 0;
+  let particles = null, particleStyles = null, glow = null, backingStyles = [];
   const uv = { t: 0, d: 0, side: 0 }, local = [0, 0];
 
-  function makeBouquet() {
-    const portrait = w / h < 0.75;
-    // Back row, middle row, then the foreground flowers. Portrait has its own spacing.
-    const layout = portrait ? [
-      [-92, -180, 68, 'cream'], [0, -250, 58, 'peach'], [92, -180, 67, 'gold'],
-      [0, -105, 85, 'crimson'], [-122, -40, 72, 'gold'], [120, -25, 77, 'pink'],
-      [-62, 65, 85, 'pink'], [80, 100, 93, 'cream'], [-25, 180, 80, 'peach'],
-    ] : [
-      [-145, -220, 90, 'cream'], [0, -250, 90, 'peach'], [145, -215, 90, 'gold'],
-      [0, -65, 126, 'crimson'], [-165, -50, 117, 'gold'], [170, -45, 115, 'pink'],
-      [-105, 130, 132, 'pink'], [110, 135, 139, 'cream'], [0, 300, 120, 'peach'],
-    ];
-    const geometryRng = rng.fork(portrait ? 'portrait' : 'wide');
-    const raw = [];
-    flowers = layout.map(([cx, cy, L, color], id) => {
-      const r = geometryRng.fork(`lily-${id}`);
-      const flower = lilyFlower({
-        cx, cy, L, W: L * r.range(0.23, 0.26), curl: r.range(0.035, 0.075),
-        back: r.range(0.025, 0.065), tilt: id === 0 || id === 5 ? r.range(0.7, 0.82) : r.range(0.06, 0.28),
-        facing: r.range(-0.16, 0.16), rotation: r.range(-0.38, 0.38),
-        outerScale: { L: 1.04, W: 0.83 }, stamenLen: 0.24,
+  /* ------------------------------------------------------------ geometry */
+  function buildGeometry() {
+    const portrait = w / h < 0.8;
+    const gr = rng.fork(portrait ? 'portrait' : 'wide');
+    const flowers = LAYOUT.map(([x, y, L, color], id) => {
+      const cx = (portrait ? 0.52 : 0.8) * x, cy = (portrait ? 1.22 : 0.8) * y, LL = (portrait ? 1.06 : 1.18) * L;
+      const r = gr.fork(`lily-${id}`);
+      const f = lilyFlower({
+        cx, cy, L: LL, W: LL * r.range(0.235, 0.26), curl: r.range(0.07, 0.13), back: r.range(0.05, 0.1),
+        tilt: r.range(0.08, 0.38), facing: r.range(-0.5, 0.5), rotation: r.range(-0.5, 0.5),
+        outerScale: { L: 1.03, W: 0.86 }, stamenLen: 0.56,
       }, r);
-      return { ...flower, color: COLORS[color], throat: mixRgb([255, 255, 238], COLORS[color], 0.09),
-        L, id, dx: 0, dy: 0 };
+      return { ...f, id, L: LL, colorName: color, col: COLORS[color] };
     });
-    const baseY = portrait ? 360 : 490;
-    flowers.forEach((f, id) => {
-      const points = [], baseX = (id - 4) * 1.6;
-      for (let k = 0; k <= 40; k++) {
-        quadPoint([baseX, baseY], [f.center[0] * 0.2, baseY - 120], f.center, k / 40, local);
-        points.push(...local);
+    // stems converge to one gathering point below the dome; leaves fan out of it
+    const baseY = portrait ? 500 : 360;
+    const stems = [];
+    flowers.forEach((f, k) => {
+      const pts = [];
+      const bx = (k - 4.5) * 1.8;
+      for (let i = 0; i <= 40; i++) {
+        quadPoint([bx, baseY], [f.center[0] * 0.25, baseY - 140], f.center, i / 40, local);
+        pts.push(local[0], local[1]);
       }
-      raw.push({ poly: ribbon(points, portrait ? 1.9 : 2.7), type: 'stem' });
+      stems.push({ poly: ribbon(pts, 2.6) });
     });
-    const leafRng = geometryRng.fork('leaves');
-    for (let k = 0; k < 22; k++) {
+    const lr = gr.fork('leaves');
+    const leaves = [];
+    for (let k = 0; k < 26; k++) {
       const side = k % 2 ? 1 : -1;
-      const L = leafRng.range(portrait ? 95 : 125, portrait ? 195 : 225);
-      const m = new Affine().translate(leafRng.range(-12, 12), baseY - leafRng.range(0, 75))
-        .rotate(side * leafRng.range(0.18, 0.88));
-      const params = { L, W: L * leafRng.range(0.055, 0.09), bend: -side * leafRng.range(0.07, 0.22) };
-      raw.push({ poly: makePoly(m.applyFlat(leafBladePoints(params))), type: 'leaf', inv: m.invert(), params });
+      const spread = lr.range(0.08, 1.0);
+      const L = lr.range(150, 250) * (1.1 - spread * 0.3);
+      const m = new Affine().translate(lr.range(-14, 14), baseY - lr.range(0, 40)).rotate(side * spread * 1.0);
+      const params = { L, W: L * lr.range(0.08, 0.12), bend: -side * lr.range(0.05, 0.25) };
+      leaves.push({ m, params, spread });
     }
-    // Side blooms sit behind the complete red star; large pink/cream faces lead the dome.
-    [0, 1, 2, 4, 5, 3, 6, 7, 8].map((id) => flowers[id]).forEach((flower) => {
-      for (const petal of flower.petals) raw.push({
-        poly: petal.poly, type: 'petal', inv: petal.inv, params: petal.params,
-        inner: petal.kind === 'inner', flower,
-      });
-      // All six petals meet in a visible pale throat instead of six zero-width tips.
-      const throat = [];
-      for (let k = 0; k < 24; k++) {
-        const angle = k * Math.PI / 12;
-        throat.push(flower.center[0] + Math.cos(angle) * flower.L * 0.105,
-          flower.center[1] + Math.sin(angle) * flower.L * 0.095);
-      }
-      raw.push({ poly: makePoly(throat), type: 'throat', flower });
-      for (const stamen of flower.stamens) {
-        raw.push({ poly: ribbon(stamen.pts, portrait ? 0.85 : 1.3), type: 'filament', flower });
-        const points = [], [x, y] = stamen.anther;
-        for (let k = 0; k < 16; k++) {
-          const angle = k * Math.PI / 8;
-          points.push(x + Math.cos(angle) * (portrait ? 2.8 : 4), y + Math.sin(angle) * (portrait ? 1.9 : 2.6));
+    leaves.sort((a, b) => b.spread - a.spread); // outer blades at the back
+    return { flowers, stems, leaves, portrait };
+  }
+
+  /* ------------------------------------------------------------ raster helpers */
+  function cellRange(b) {
+    return {
+      c0: Math.max(0, grid.colAt(b.x0)), c1: Math.min(grid.cols - 1, grid.colAt(b.x1)),
+      r0: Math.max(0, grid.rowAt(b.y0)), r1: Math.min(grid.rows - 1, grid.rowAt(b.y1)),
+    };
+  }
+
+  /** A layer under construction: dense local arrays over its cell rect. */
+  function makeLocal(R) {
+    const lw = R.c1 - R.c0 + 1, lh = R.r1 - R.r0 + 1;
+    return { R, lw, lh, code: new Uint16Array(lw * lh), rgb: new Float32Array(lw * lh * 3), part: new Int16Array(lw * lh).fill(-1) };
+  }
+  function lput(Lc, c, r, ch, rgb, part) {
+    if (c < Lc.R.c0 || c > Lc.R.c1 || r < Lc.R.r0 || r > Lc.R.r1) return;
+    const k = (r - Lc.R.r0) * Lc.lw + (c - Lc.R.c0);
+    Lc.code[k] = typeof ch === 'number' ? ch : ch.charCodeAt(0);
+    Lc.rgb[k * 3] = rgb[0]; Lc.rgb[k * 3 + 1] = rgb[1]; Lc.rgb[k * 3 + 2] = rgb[2];
+    Lc.part[k] = part;
+  }
+
+  const jit = (c, r, s = 0) => {
+    let x = Math.imul(c + 1, 374761393) ^ Math.imul(r + 7, 668265263) ^ Math.imul(s + 3, 2246822519);
+    x = Math.imul(x ^ (x >>> 13), 1274126177);
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+  };
+  const glyphAt = (g) => RAMP[Math.round(clamp01(g) * (RAMP.length - 1))];
+
+  /** Fill isolated empty cells (numeric misses of petalUV) from a filled neighbour. */
+  function fillHoles(Lc) {
+    const { lw, lh, code, rgb, part } = Lc;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let r = 1; r < lh - 1; r++) {
+        for (let c = 1; c < lw - 1; c++) {
+          const k = r * lw + c;
+          if (code[k]) continue;
+          const nb = [k - 1, k + 1, k - lw, k + lw];
+          let cnt = 0, src = -1;
+          for (const q of nb) if (code[q] && part[q] < 90) { cnt++; src = q; }
+          if (cnt < 3) continue;
+          code[k] = code[src];
+          rgb[k * 3] = rgb[src * 3]; rgb[k * 3 + 1] = rgb[src * 3 + 1]; rgb[k * 3 + 2] = rgb[src * 3 + 2];
+          part[k] = part[src];
         }
-        raw.push({ poly: makePoly(points), type: 'anther', flower });
       }
-    });
-    const fit = fitBBox(unionBBox(raw.map((s) => s.poly.bbox)), w, h, portrait ? 0.86 : 0.85,
-      { offsetY: -7 });
-    shapes = raw.map((s) => {
-      const poly = makePoly(fit.affine.applyFlat(s.poly.pts));
-      const shape = { ...s, poly, baseBox: poly.bbox, bbox: { ...poly.bbox } };
-      shape.inv = s.inv ? s.inv.clone().multiply(fit.affine.invert()) : null;
-      shape.contains = (x, y) => inPoly(x - (s.flower?.dx || 0), y - (s.flower?.dy || 0), poly);
-      return shape;
-    });
-    flowers.forEach((f) => {
-      f.screenBox = unionBBox(shapes.filter((s) => s.flower === f).map((s) => s.bbox));
-    });
-  }
-
-  function petalBehind(owner, x, y) {
-    for (let k = owner - 1; k >= 0; k--) {
-      const shape = shapes[k], box = shape.bbox;
-      if (shape.type === 'petal' && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1 && shape.contains(x, y)) return true;
     }
-    return false;
   }
 
-  // Identical shader for the settled bake and the moving flower regions.
-  function shade(i, owner, writeGrid) {
-    if (!writeGrid) liveCodes[i] = 0;
-    if (owner < 0) return;
-    const shape = shapes[owner], c = i % grid.cols, r = (i - c) / grid.cols;
-    const x = grid.cellCenterX(c) - (shape.flower?.dx || 0);
-    const y = grid.cellCenterY(r) - (shape.flower?.dy || 0);
-    let color, glyph;
-    if (shape.type === 'petal') {
-      shape.inv.apply(x, y, local);
-      const coords = petalUV(local[0], local[1], shape.params, uv);
-      if (!coords) return;
-      const { t, d } = coords;
-      color = mixRgb(shape.flower.throat, shape.flower.color, smoothstep(0.06, 0.43, t));
-      const brightness = 0.55 + 0.45 * (1 - d * d);
-      const edge = smoothstep(0.85, 1, d);
-      const depth = shape.inner ? 1 : 0.93;
-      // Preserve the hue's light on black; density carries most of the surface shading.
-      color = color.map((v) => v * (0.9 + 0.1 * (1 - d * d)) * (1 - edge * 0.4) * depth);
-      // Middle-to-dense ramp: a bright rib, folded sides, and lighter, recurved tips.
-      const density = 0.5 + 0.36 * (brightness - 0.55) / 0.45
-        + 0.1 * Math.sin(Math.PI * t) - 0.08 * t + (jitter[i] - 0.5) * 0.07;
-      glyph = grid.glyph(density);
-      if (d < 0.08) glyph = '|!i'[Math.floor(jitter[i] * 3)];
-      if (t >= 0.19 && t <= 0.5 && noise.n01(local[0] * 0.31 + shape.flower.id * 9, local[1] * 0.36) > 0.84) {
-        color = [149, 22, 68]; glyph = jitter[i] > 0.6 ? '•' : '.';
-      }
-      color = shiftLightness(color, (jitter[i] - 0.5) * 0.16);
-      // Hide the owner beneath this fringe rather than drawing its color through the edge.
-      // Pixel-space width keeps the overlap outline at least one cell at either resolution.
-      const halfWidth = shape.params.W * Math.sin(Math.PI * Math.pow(t, 0.8)) * (1 - 0.15 * t);
-      const edgePixels = (1 - d) * halfWidth / Math.hypot(shape.inv.a, shape.inv.c);
-      if (t > 0.14 && (d > 0.88 || edgePixels < grid.cw) && petalBehind(owner,
-        grid.cellCenterX(c), grid.cellCenterY(r))) {
-        glyph = ' '; color = [0, 0, 0];
-      }
-    } else if (shape.type === 'leaf') {
-      shape.inv.apply(x, y, local);
-      const t = clamp01(-local[1] / shape.params.L);
-      const halfWidth = shape.params.W * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.85)), 0.9) * (1 - 0.25 * t);
-      const rib = Math.abs(local[0] - shape.params.bend * shape.params.L * t * t) / Math.max(0.01, halfWidth);
-      color = mixRgb([24, 92, 38], [139, 210, 76], clamp01(0.12 + 0.82 * (1 - rib * rib)));
-      color = color.map((v) => v * (0.85 + jitter[i] * 0.15));
-      glyph = rib < 0.1 ? '|' : grid.glyph(0.65 + 0.22 * (1 - rib) + jitter[i] * 0.1);
-    } else if (shape.type === 'stem') {
-      color = mixRgb([47, 125, 50], [139, 195, 74], jitter[i] * 0.6);
-      glyph = '|/!i'[Math.floor(jitter[i] * 4)];
-    } else if (shape.type === 'throat') {
-      color = shape.flower.throat; glyph = grid.glyph(0.92 + jitter[i] * 0.08);
-    } else if (shape.type === 'filament') {
-      color = [248, 214, 128]; glyph = "'|/\\"[Math.floor(jitter[i] * 4)];
-    } else {
-      color = jitter[i] > 0.45 ? [179, 101, 34] : [232, 175, 63];
-      glyph = jitter[i] > 0.6 ? '*' : 'o';
+  /* ------------------------------------------------------------ lily */
+  function rasterLily(f, fit) {
+    // screen-space parts, back -> front within the flower
+    const parts = [];
+    const fa = fit.affine, finv = fa.invert();
+    // throat disc fills the gap where the six petal bases meet
+    const tr = f.L * 0.15;
+    const [fcx, fcy] = f.center;
+    const cS = fa.apply(fcx, fcy, [0, 0]);
+    parts.push({ kind: 'throat', bbox: { x0: cS[0] - tr * fit.s, x1: cS[0] + tr * fit.s, y0: cS[1] - tr * fit.s, y1: cS[1] + tr * fit.s } });
+    for (const pt of f.petals) {
+      const inv = pt.inv.clone().multiply(finv);
+      const pts = fa.applyFlat(pt.poly.pts);
+      // screen direction of the petal axis, for the midrib glyph
+      const m = fa.clone().multiply(pt.m);
+      parts.push({ kind: 'petal', inner: pt.kind === 'inner', inv, params: pt.params, bbox: bboxOf(pts), vertical: slopeChar(-m.c, -m.d) === '|' });
     }
-    if (writeGrid) grid.set(i, glyph, ...color);
-    else { liveCodes[i] = glyph.charCodeAt(0); liveKeys[i] = grid.bucketOf(...color); }
+    const box = unionBBox(parts.map((q) => q.bbox));
+    box.x0 -= 4; box.y0 -= 4; box.x1 += 4; box.y1 += 4;
+    const Lc = makeLocal(cellRange(box));
+    const col = f.col;
+    const freckled = FRECKLED.has(f.colorName);
+    for (let r = Lc.R.r0; r <= Lc.R.r1; r++) {
+      const y = grid.cellCenterY(r);
+      for (let c = Lc.R.c0; c <= Lc.R.c1; c++) {
+        const x = grid.cellCenterX(c);
+        // front -> back: first hit wins
+        for (let k = parts.length - 1; k >= 0; k--) {
+          const q = parts[k], b = q.bbox;
+          if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
+          const j = jit(c, r, f.id);
+          if (q.kind === 'throat') {
+            const d = Math.hypot(x - cS[0], y - cS[1]) / (tr * fit.s);
+            if (d > 1) continue;
+            const color = mixRgb(THROAT, [255, 255, 235], 1 - d);
+            lput(Lc, c, r, glyphAt(0.86 + j * 0.12), scale(color, 0.92 + 0.08 * (1 - d)), k);
+            break;
+          }
+          q.inv.apply(x, y, local);
+          const res = petalUV(local[0], local[1], q.params, uv);
+          if (!res || res.d > 1) continue;
+          const { t, d } = res;
+          // color: pale-yellow throat only in the inner ~25% of t, saturated hue beyond, deeper tip
+          let color = mixRgb(THROAT, col.tip, smoothstep(0.06, 0.28, t));
+          // deeper, more saturated toward the edges and the tip; a lighter streak along the midrib
+          color = mixRgb(color, col.deep, clamp01(smoothstep(0.45, 1, d) * 0.55 + smoothstep(0.6, 1, t) * 0.3));
+          color = mixRgb(color, [255, 255, 255], (1 - smoothstep(0, 0.35, d)) * 0.22 * smoothstep(0.1, 0.3, t));
+          let shade = 0.7 + 0.3 * (1 - d * d);
+          shade *= 1 + 0.06 * Math.sin(d * res.side * 9.4 + t * 2); // faint lengthwise veins
+          if (d > 0.85) shade *= 0.72; // darker edge band (still drawn, never empty)
+          if (!q.inner) shade *= 0.9; // sepals sit a little deeper
+          shade *= 1 + (j - 0.5) * 0.16; // ±8% lightness jitter
+          let g = 0.55 + 0.4 * (1 - d * d) - (d > 0.85 ? 0.14 : 0) + (jit(r, c, 9) - 0.5) * 0.06;
+          let ch;
+          if (q.vertical && d < 0.08 && t > 0.1 && t < 0.92) {
+            ch = '|!i'[Math.floor(j * 3)];
+            shade = Math.min(1.1, shade * 1.06);
+          } else if (freckled && t > 0.15 && t < 0.55 && d < 0.72 &&
+            noise.n2(local[0] / (f.L * 0.07) + f.id * 13, local[1] / (f.L * 0.07)) > 0.62) {
+            ch = j > 0.5 ? '•' : '.';
+            color = [118, 8, 38];
+            shade = 1;
+          } else {
+            ch = glyphAt(g);
+          }
+          lput(Lc, c, r, ch, clampC(scale(color, shade)), k);
+          break;
+        }
+      }
+    }
+    fillHoles(Lc);
+    // stamens on top: filaments + amber anthers
+    const tmp = [0, 0], prev = [0, 0];
+    for (const st of f.stamens) {
+      const n = st.pts.length / 2;
+      for (let i = 1; i < n; i++) {
+        fa.apply(st.pts[i * 2], st.pts[i * 2 + 1], tmp);
+        fa.apply(st.pts[i * 2 - 2], st.pts[i * 2 - 1], prev);
+        if (i < n * 0.32) continue;
+        lput(Lc, grid.colAt(tmp[0]), grid.rowAt(tmp[1]), slopeChar(tmp[0] - prev[0], tmp[1] - prev[1]), [214, 238, 160], 90);
+      }
+      const a = fa.apply(st.anther[0], st.anther[1], [0, 0]);
+      const ac = grid.colAt(a[0]), ar = grid.rowAt(a[1]);
+      const j = jit(ac, ar, 5);
+      lput(Lc, ac, ar, '@', [226, 120, 28], 91);
+      lput(Lc, ac + (j > 0.5 ? 1 : -1), ar, j > 0.3 ? '@' : '0', [150, 62, 18], 91);
+    }
+    return Lc;
   }
 
-  function rebuild(dpr) {
+  /* ------------------------------------------------------------ stems + leaves */
+  function rasterBase(geo, fit) {
+    const fa = fit.affine, finv = fa.invert();
+    const parts = [];
+    for (const lf of geo.leaves) {
+      const pts = fa.applyFlat(lf.m.applyFlat(leafBladePoints({ ...lf.params, n: 16 })));
+      parts.push({ kind: 'leaf', inv: lf.m.invert().multiply(finv), params: lf.params, bbox: bboxOf(pts), poly: makePoly(pts) });
+    }
+    for (const st of geo.stems) {
+      const poly = makePoly(fa.applyFlat(st.poly.pts));
+      parts.push({ kind: 'stem', poly, bbox: poly.bbox });
+    }
+    const box = unionBBox(parts.map((q) => q.bbox));
+    const Lc = makeLocal(cellRange(box));
+    for (let r = Lc.R.r0; r <= Lc.R.r1; r++) {
+      const y = grid.cellCenterY(r);
+      for (let c = Lc.R.c0; c <= Lc.R.c1; c++) {
+        const x = grid.cellCenterX(c);
+        for (let k = parts.length - 1; k >= 0; k--) {
+          const q = parts[k], b = q.bbox;
+          if (x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
+          if (!inPoly(x, y, q.poly)) continue;
+          const j = jit(c, r, 77);
+          if (q.kind === 'stem') {
+            lput(Lc, c, r, '|!/l'[Math.floor(j * 4)], mixRgb([47, 125, 50], [139, 195, 74], j * 0.7), k);
+          } else {
+            q.inv.apply(x, y, local);
+            const P = q.params;
+            const t = clamp01(-local[1] / P.L);
+            const hw = P.W * Math.pow(Math.sin(Math.PI * Math.pow(t, 0.85)), 0.9) * (1 - 0.25 * t);
+            const rib = clamp01(Math.abs(local[0] - P.bend * P.L * t * t) / Math.max(0.01, hw));
+            let color = mixRgb([30, 104, 44], [146, 214, 84], clamp01(0.15 + 0.8 * (1 - rib * rib) - 0.2 * t));
+            color = scale(color, (rib > 0.85 ? 0.7 : 1) * (0.88 + j * 0.16));
+            const ch = rib < 0.12 ? '|' : glyphAt(0.6 + 0.3 * (1 - rib) + j * 0.06);
+            lput(Lc, c, r, ch, clampC(color), k);
+          }
+          break;
+        }
+      }
+    }
+    return Lc;
+  }
+
+  /* ------------------------------------------------------------ build */
+  function rebuild() {
     const mobile = isMobile || w <= 760;
     grid.configure(w, h, dpr, mobile ? 5.5 : 7.5);
-    const cellRng = rng.fork('cell-light');
-    jitter = Float32Array.from({ length: grid.n }, () => cellRng());
-    sparkle = Float32Array.from({ length: grid.n }, () => cellRng());
-    makeBouquet(); owners = buildOwnerMap(grid, shapes);
-    for (let i = 0; i < grid.n; i++) shade(i, owners[i], true);
-    grid.bake();
-    liveCodes = grid.code.slice(); liveKeys = grid.bucket.slice();
-    dirty = new Uint8Array(grid.n);
-    lit = Array.from({ length: grid.n }, (_, i) => i).filter((i) => grid.isLit(i));
-    liveLayer = createLayer(w, h, dpr); grid.drawBase(liveLayer.ctx);
-    particles = new CellParticles(lit.length, 0.45);
-    const scatter = rng.fork('scatter'), centerX = w / 2, centerY = h * 0.46;
-    let maxDistance = 1;
-    for (const i of lit) maxDistance = Math.max(maxDistance,
-      Math.hypot(grid.cellCenterX(i % grid.cols) - centerX, grid.textY(Math.floor(i / grid.cols)) - centerY));
-    lit.forEach((i, j) => {
-      const c = i % grid.cols, r = Math.floor(i / grid.cols);
-      particles.tx[j] = grid.textX(c); particles.ty[j] = grid.textY(r);
+    const geo = buildGeometry();
+    // fit everything (petal polys + leaves + stems) into ~84% of the viewport
+    const boxes = [];
+    for (const f of geo.flowers) boxes.push(f.bbox);
+    for (const lf of geo.leaves) boxes.push(bboxOf(lf.m.applyFlat(leafBladePoints({ ...lf.params, n: 8 }))));
+    const fit = fitBBox(unionBBox(boxes), w, h, geo.portrait ? 0.88 : 0.86, { offsetY: h * 0.01 });
+
+    const locals = [{ Lc: rasterBase(geo, fit), flower: null }];
+    for (const id of DRAW_ORDER) locals.push({ Lc: rasterLily(geo.flowers[id], fit), flower: geo.flowers[id] });
+
+    // composite back -> front with front-petal outlines where an edge lies over something behind
+    grid.clear();
+    const n = grid.n;
+    compLayer = new Int16Array(n).fill(-1);
+    const cols = grid.cols;
+    locals.forEach(({ Lc, flower }, li) => {
+      const { R, lw, lh, code, rgb, part } = Lc;
+      for (let lr = 0; lr < lh; lr++) {
+        for (let lc = 0; lc < lw; lc++) {
+          const k = lr * lw + lc;
+          if (!code[k]) continue;
+          const c = R.c0 + lc, r = R.r0 + lr;
+          if (flower) {
+            let outline = false;
+            const pk = part[k];
+            for (let dd = 0; dd < 4 && !outline; dd++) {
+              const nc = lc + (dd === 0 ? 1 : dd === 1 ? -1 : 0), nr = lr + (dd === 2 ? 1 : dd === 3 ? -1 : 0);
+              const inside = nc >= 0 && nr >= 0 && nc < lw && nr < lh;
+              const nk = nr * lw + nc;
+              if (inside && code[nk]) {
+                // inner petal over an outer sepal of the same lily
+                if (pk < 90 && part[nk] < pk && part[nk] >= 1) outline = true;
+              } else {
+                const gc = c + (nc - lc), gr = r + (nr - lr);
+                if (gc >= 0 && gr >= 0 && gc < cols && gr < grid.rows && compLayer[gr * cols + gc] >= 0) outline = true;
+              }
+            }
+            if (outline && pk < 90) {
+              rgb[k * 3] *= 0.38; rgb[k * 3 + 1] *= 0.38; rgb[k * 3 + 2] *= 0.38;
+              part[k] = 99; // marks an outline cell (darker backing too)
+            }
+          }
+          const i = r * cols + c;
+          grid.set(i, code[k], rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]);
+          compLayer[i] = li;
+        }
+      }
+    });
+    grid.quantize();
+    backingStyles = grid.quant.palette.map((c) => `rgb(${(c[0] * BACKING) | 0},${(c[1] * BACKING) | 0},${(c[2] * BACKING) | 0})`);
+
+    // bake one small canvas per layer (black backing under lily glyphs so they occlude)
+    layers = locals.map(({ Lc, flower }, li) => {
+      const { R, lw, lh, code, rgb, part } = Lc;
+      const x0 = grid.cellX(R.c0) - 2, y0 = grid.cellY(R.r0) - 2;
+      const L = createLayer(lw * grid.cw + 4, lh * grid.ch + 4, dpr);
+      const lctx = L.ctx;
+      lctx.translate(-x0, -y0);
+      // tinted backing (cell color x0.2) under every glyph: petals read as solid shapes and a
+      // lily occludes whatever lies behind it. Grouped by palette bucket.
+      const groups = new Map();
+      for (let k = 0; k < code.length; k++) {
+        if (!code[k]) continue;
+        const b = grid.bucketOf(rgb[k * 3] | 0, rgb[k * 3 + 1] | 0, rgb[k * 3 + 2] | 0);
+        // outline + stamen cells get a weaker backing (keyed apart from the normal one)
+        const key = part[k] >= 90 ? b + 10000 : b;
+        let g = groups.get(key);
+        if (!g) groups.set(key, (g = []));
+        g.push(k);
+      }
+      for (const [key, list] of groups) {
+        const weak = key >= 10000;
+        const c = grid.quant.palette[weak ? key - 10000 : key];
+        const kb = weak ? BACKING * 0.55 : BACKING;
+        lctx.fillStyle = `rgb(${(c[0] * kb) | 0},${(c[1] * kb) | 0},${(c[2] * kb) | 0})`;
+        lctx.beginPath();
+        for (const k of list) {
+          const c = R.c0 + (k % lw), r = R.r0 + Math.floor(k / lw);
+          lctx.rect(grid.cellX(c) - 0.3, grid.cellY(r) - 0.3, grid.cw + 0.6, grid.ch + 0.6);
+        }
+        lctx.fill();
+      }
+      grid.applyFont(lctx);
+      for (let k = 0; k < code.length; k++) {
+        if (!code[k]) continue;
+        const c = R.c0 + (k % lw), r = R.r0 + Math.floor(k / lw);
+        batch.add(grid.bucketOf(rgb[k * 3] | 0, rgb[k * 3 + 1] | 0, rgb[k * 3 + 2] | 0), code[k], grid.textX(c), grid.textY(r));
+      }
+      batch.flush(lctx, grid.styles);
+      return { canvas: L.canvas, x0, y0, w: lw * grid.cw + 4, h: lh * grid.ch + 4, flower, li, dx: 0, dy: 0 };
+    });
+
+    // baked bloom: composite cells as rects in a 1/4-res layer, plus a 1/10-res copy (soft halo)
+    const g1 = document.createElement('canvas');
+    g1.width = Math.max(1, Math.ceil(w / 4)); g1.height = Math.max(1, Math.ceil(h / 4));
+    const g1c = g1.getContext('2d');
+    g1c.scale(0.25, 0.25);
+    const styles = grid.styles;
+    for (let b = 0; b < styles.length; b++) {
+      g1c.fillStyle = styles[b];
+      g1c.beginPath();
+      for (let i = 0; i < n; i++) {
+        if (!grid.code[i] || grid.bucket[i] !== b) continue;
+        const c = i % cols, r = (i - c) / cols;
+        g1c.rect(grid.cellX(c), grid.cellY(r), grid.cw, grid.ch);
+      }
+      g1c.fill();
+    }
+    const g2 = document.createElement('canvas');
+    g2.width = Math.max(1, Math.ceil(w / 10)); g2.height = Math.max(1, Math.ceil(h / 10));
+    const g2c = g2.getContext('2d');
+    g2c.imageSmoothingEnabled = true;
+    g2c.drawImage(g1, 0, 0, g2.width, g2.height);
+    glow = [g1, g2];
+
+    // lit composite cells -> particles + shimmer
+    const litList = [];
+    for (let i = 0; i < n; i++) if (grid.isLit(i)) litList.push(i);
+    lit = Int32Array.from(litList);
+    const sr = rng.fork('cell-light');
+    sparkle = Float32Array.from({ length: n }, () => sr());
+    buildParticles();
+    frame = 0;
+  }
+
+  function buildParticles() {
+    const count = lit.length;
+    particles = {
+      count, sx: new Float32Array(count), sy: new Float32Array(count), tx: new Float32Array(count), ty: new Float32Array(count),
+      delay: new Float32Array(count), code: new Uint16Array(count), key: new Int16Array(count),
+    };
+    const scatter = rng.fork('scatter');
+    const cx = w / 2, cy = h * 0.46;
+    let maxD = 1;
+    for (let j = 0; j < count; j++) {
+      const i = lit[j], c = i % grid.cols, r = (i - c) / grid.cols;
+      maxD = Math.max(maxD, Math.hypot(grid.cellCenterX(c) - cx, grid.cellCenterY(r) - cy));
+    }
+    for (let j = 0; j < count; j++) {
+      const i = lit[j], c = i % grid.cols, r = (i - c) / grid.cols;
+      particles.tx[j] = grid.textX(c);
+      particles.ty[j] = grid.textY(r);
       particles.sx[j] = scatter.range(-w * 0.15, w * 1.15);
       particles.sy[j] = scatter.range(-h * 0.15, h * 1.15);
-      particles.delay[j] = Math.hypot(grid.cellCenterX(c) - centerX, grid.textY(r) - centerY) / maxDistance * 0.35;
-      particles.code[j] = grid.code[i]; particles.key[j] = grid.bucket[i];
-    });
-    // Opacity is bucketed too: no per-character fillStyle changes during assembly.
-    particleStyles = Array.from({ length: 12 }, (_, level) => grid.styles.map((style) =>
-      style.replace('rgb(', 'rgba(').replace(')', `,${((level + 1) / 12).toFixed(3)})`))).flat();
-    frame = 0; nextSway = -1; wasHolding = false;
+      particles.delay[j] = (Math.hypot(grid.cellCenterX(c) - cx, grid.cellCenterY(r) - cy) / maxD) * 0.35;
+      particles.code[j] = grid.code[i];
+      particles.key[j] = grid.bucket[i];
+    }
+    // opacity is bucketed too: no per-character fillStyle changes during assembly
+    const S = grid.styles;
+    particleStyles = [];
+    for (let level = 0; level < 12; level++) {
+      const a = ((level + 1) / 12).toFixed(3);
+      for (const s of S) particleStyles.push(s.replace('rgb(', 'rgba(').replace(')', `,${a})`));
+    }
   }
 
-  function sway(t) {
-    dirty.fill(0);
-    const regions = [];
-    for (const f of flowers) {
-      f.dx = noise.n2(t * 0.2, f.id * 7.7) * 3;
-      f.dy = noise.n2(t * 0.2 + 47, f.id * 7.7) * 1.6;
-      const b = f.screenBox;
-      regions.push({ c0: grid.colAt(b.x0 - 5), c1: grid.colAt(b.x1 + 5),
-        r0: grid.rowAt(b.y0 - 4), r1: grid.rowAt(b.y1 + 4) });
-    }
-    for (const s of shapes) if (s.flower) {
-      const { dx, dy } = s.flower, b = s.baseBox;
-      s.bbox = { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy };
-    }
-    const layerCtx = liveLayer.ctx;
-    for (const region of regions) {
-      buildOwnerMap(grid, shapes, owners, region);
-      for (let r = region.r0; r <= region.r1; r++) dirty.fill(1, r * grid.cols + region.c0, r * grid.cols + region.c1 + 1);
-      layerCtx.clearRect(grid.cellX(region.c0), grid.cellY(region.r0),
-        (region.c1 - region.c0 + 1) * grid.cw, (region.r1 - region.r0 + 1) * grid.ch);
-    }
-    grid.applyFont(layerCtx);
-    for (let i = 0; i < grid.n; i++) if (dirty[i]) {
-      shade(i, owners[i], false);
-      if (liveCodes[i]) batch.add(liveKeys[i], liveCodes[i], grid.textX(i % grid.cols), grid.textY(Math.floor(i / grid.cols)));
-    }
-    batch.flush(layerCtx, grid.styles);
-  }
-
+  /* ------------------------------------------------------------ frame parts */
   function assemble() {
     grid.applyFont(ctx);
-    // Map the complete delay + travel interval [0,.8] onto the scene's first 55%.
-    const q = p / 0.55 * 0.8;
-    for (let i = 0; i < particles.count; i++) {
-      const k = particles.progressOf(i, q);
-      // Only 1/19 of untouched particles are visible behind the opening title.
-      if (k === 0 && i % 19 !== 0) continue;
+    const q = (p / ASSEMBLE_END) * 0.8; // delay (≤0.35) + travel (0.45) fit in the first 55%
+    const P = particles, NS = grid.styles.length;
+    for (let j = 0; j < P.count; j++) {
+      const k = easeOutCubic(clamp01((q - P.delay[j]) / 0.45));
+      // before they move, only 1 in 19 is visible (and dim) behind the intro title
+      if (k === 0 && j % 19 !== 0) continue;
       const alpha = k === 0 ? 0.085 : Math.max(0.09, smoothstep(0, 0.7, k));
       const level = Math.min(11, Math.floor(alpha * 12));
-      batch.add(level * grid.styles.length + particles.key[i], particles.code[i],
-        particles.sx[i] + (particles.tx[i] - particles.sx[i]) * k,
-        particles.sy[i] + (particles.ty[i] - particles.sy[i]) * k);
+      batch.add(level * NS + P.key[j], P.code[j], P.sx[j] + (P.tx[j] - P.sx[j]) * k, P.sy[j] + (P.ty[j] - P.sy[j]) * k);
     }
     batch.flush(ctx, particleStyles);
   }
 
+  function updateSway(t, amp) {
+    for (const L of layers) {
+      if (!L.flower || !amp) { L.dx = 0; L.dy = 0; continue; }
+      const id = L.flower.id;
+      // device-pixel snapped so the baked glyphs are never resampled
+      L.dx = Math.round(noise.n2(t * 0.2, id * 7.7) * 3 * amp * dpr) / dpr;
+      L.dy = Math.round(noise.n2(t * 0.2 + 47, id * 7.7) * 1.5 * amp * dpr) / dpr;
+    }
+  }
+
+  function drawLayers(glowAmt = 1) {
+    for (const L of layers) ctx.drawImage(L.canvas, L.x0 + L.dx, L.y0 + L.dy, L.w, L.h);
+    drawGlow(glowAmt);
+  }
+
+  function drawGlow(k) {
+    if (!glow || k <= 0) return;
+    const a = ctx.globalAlpha;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = a * 0.2 * k;
+    ctx.drawImage(glow[0], 0, 0, w, h);
+    ctx.globalAlpha = a * 0.22 * k;
+    ctx.drawImage(glow[1], 0, 0, w, h);
+    ctx.restore();
+  }
+
   function shimmer() {
-    grid.applyFont(ctx); ctx.fillStyle = '#000';
-    // Seeded phases select about 3% of cells per frame, without accumulating changes.
-    for (const i of lit) {
-      if ((sparkle[i] + frame * 0.61803398875) % 1 >= 0.03 || !liveCodes[i]) continue;
-      const index = RAMP_INDEX.get(String.fromCharCode(liveCodes[i]));
-      if (index === undefined) continue;
-      const step = Math.floor((sparkle[i] * 137 + frame * 0.381966) % 1 * 7) - 3;
-      const c = i % grid.cols, r = Math.floor(i / grid.cols);
-      ctx.fillRect(grid.cellX(c), grid.cellY(r), grid.cw, grid.ch);
-      batch.add(liveKeys[i], RAMP[Math.max(0, Math.min(RAMP.length - 1, index + step))], grid.textX(c), grid.textY(r));
+    grid.applyFont(ctx);
+    const cols = grid.cols;
+    const f = frame * 0.61803398875;
+    for (let j = 0; j < lit.length; j++) {
+      const i = lit[j];
+      if ((sparkle[i] + f) % 1 >= 0.03) continue;
+      const idx = RAMP_INDEX.get(charOf(grid.code[i]));
+      if (idx === undefined) continue;
+      const L = layers[compLayer[i]];
+      const c = i % cols, r = (i - c) / cols;
+      const step = Math.floor((((sparkle[i] * 137 + frame * 0.381966) % 1) * 7)) - 3;
+      // repaint the cell with its own backing tint (batched per bucket), then the swapped glyph
+      backBatch.add(grid.bucket[i], 0, grid.cellX(c) + L.dx - 0.3, grid.cellY(r) + L.dy - 0.3);
+      batch.add(grid.bucket[i], RAMP[Math.max(0, Math.min(RAMP.length - 1, idx + step))], grid.textX(c) + L.dx, grid.textY(r) + L.dy);
+    }
+    for (const [key, g] of backBatch.groups) {
+      if (!g.n) continue;
+      ctx.fillStyle = backingStyles[key];
+      ctx.beginPath();
+      for (let k = 0; k < g.n; k++) ctx.rect(g.x[k], g.y[k], grid.cw + 0.6, grid.ch + 0.6);
+      ctx.fill();
+      g.n = 0;
     }
     batch.flush(ctx, grid.styles);
   }
 
   return {
     init: ensureFonts,
-    resize(W, H, dpr) { w = W; h = H; ctx = setupCanvas(canvas, w, h, dpr); rebuild(dpr); },
-    setProgress(value) { p = clamp01(value); },
+    resize(W, H, DPR) {
+      w = W; h = H; dpr = DPR;
+      ctx = setupCanvas(canvas, w, h, dpr);
+      rebuild();
+    },
+    setProgress(v) { p = clamp01(v); },
     tick(t) {
       if (!ctx || !particles) return;
-      ctx.globalAlpha = 1; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, w, h);
       stars.draw(ctx, w, h, reducedMotion ? 0 : t);
-      if (reducedMotion) grid.drawBase(ctx);
-      else if (p < 0.55) { assemble(); wasHolding = false; }
-      else {
-        if (!wasHolding || t >= nextSway) { sway(t); nextSway = t + 1 / 15; wasHolding = true; }
-        ctx.drawImage(liveLayer.canvas, 0, 0, w, h); shimmer(); frame++;
+      if (reducedMotion) {
+        updateSway(t, 0);
+        ctx.globalAlpha = 0.25 + 0.75 * seg(p, 0, 0.4);
+        drawLayers();
+        ctx.globalAlpha = 1;
+      } else if (p < ASSEMBLE_END) {
+        // last stretch: the baked layers (tinted backing + glow) fade in under the landing glyphs
+        const k = seg(p, 0.42, ASSEMBLE_END);
+        if (k > 0) {
+          updateSway(t, 0);
+          ctx.globalAlpha = k;
+          drawLayers(1);
+          ctx.globalAlpha = 1;
+        }
+        assemble();
+      } else {
+        updateSway(t, seg(p, ASSEMBLE_END, 0.7));
+        drawLayers();
+        shimmer();
+        frame++;
       }
     },
-    start() { nextSway = -1; }, stop() {},
-    destroy() {
-      grid.base = null; liveLayer = null; particles = null;
-      shapes = []; flowers = []; lit = []; ctx = null;
-    },
+    start() {},
+    stop() {},
+    destroy() { layers = []; particles = null; lit = null; ctx = null; },
   };
 }
