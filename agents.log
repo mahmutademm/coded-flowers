@@ -24,3 +24,13 @@ Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + so
 - 17:19 Design review saved docs/design-review.md (plan NOT approved). Routed: W4 #5,#6,#7,#9; W3 #8; W1 #1-4,#10-15 pending its current turn.
 - 17:22 W3 #8 done, committed. W3 had accidentally git-stashed (popped, no loss seen); warned W1/W4 to verify.
 - 17:26 Codex usage limit hit (reset 21:28). W4 partial edits uncommitted; handed bouquetFibers.js + photoToAscii.js to W3 (claude f4478a6e).
+- 17:32 W1 QA fixes committed (LH 96-97). Sent W1 design-review items #1-4,#10-15.
+- W3 finished fibers/transition (design review #5,#6,#7,#9): committed; lead has NOT yet visually checked shots/lead9/.
+
+## Paused (lead usage limit reached)
+Next:
+1. Await W1 (claude 4218db95): design-review items #1-4,#10-15 (index.html, main.js, styles.css, finale.js). Review its report, check shots, commit.
+2. Visually check shots/lead9 (transition p0.1/0.7, fibers p1 both viewports). Optional: lower BACK (0.45) in photoToAscii.js if ASCII looks too photo-like.
+3. Re-run QA: node qa/qa.mjs (judge intro->Bouquet I black-stretch visually; threshold 0.3% vs 0.24%).
+4. Deploy: gh repo create coded-flowers --public --source=. --remote=origin --push; npx vercel link; confirm with owner before npx vercel --prod; connect Git; verify curl + qa.mjs --url <live>; README live URL; report.
+Agents open: W1 4218db95 (running), W3 f4478a6e, QA 5edddc15, reviewer b2b9c040 (plan menu, do NOT approve), codex W2 3d1575d7 + W4 491f0bc2 (Codex limit until 21:28).
