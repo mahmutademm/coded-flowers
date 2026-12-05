@@ -13,3 +13,4 @@ qa/dist/
 qa/results.json
 qa/*.png
 qa/lighthouse*
+qa/results*.json

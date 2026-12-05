@@ -19,3 +19,8 @@ Owner decisions (2026-12-05): plan approved as-is; photos = owner's 1 photo + so
 - 16:49 W2 3 rounds, Bouquet I still not legible. Reassigned bouquetLetters.js rework to W3 (claude f4478a6e). W2 idle (codex 3d1575d7).
 - 16:50 QA: codex luna full-access start blocked by classifier; started Claude sonnet high -p auto instead: claude-agent 5edddc15. Brief docs/briefs/QA.md
 - 17:00 W3 Bouquet I rework ACCEPTED (lead shots/lead5). Committed. W3 kept open.
+- 17:13 QA DONE 66/73. og.png added. Fixes routed: W1 (preload timer, intro gap pre-fade, finale jump, cards), W3 (letters p0 alpha, idle perf, Bouquet II lily polish).
+- 17:14 Design review: claude-agent b2b9c040 opus high read-only (plan mode)
+- 17:19 Design review saved docs/design-review.md (plan NOT approved). Routed: W4 #5,#6,#7,#9; W3 #8; W1 #1-4,#10-15 pending its current turn.
+- 17:22 W3 #8 done, committed. W3 had accidentally git-stashed (popped, no loss seen); warned W1/W4 to verify.
+- 17:26 Codex usage limit hit (reset 21:28). W4 partial edits uncommitted; handed bouquetFibers.js + photoToAscii.js to W3 (claude f4478a6e).

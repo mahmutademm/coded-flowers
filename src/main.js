@@ -152,7 +152,11 @@ function setActive(s, on) {
 function updateLayers() {
   const order = SCENES.map((d) => S[d.key]);
   for (const s of order) s.fade = s.p > 0 ? seg(s.p, 0, 0.1) : 0;
-  S.letters.fade = Math.max(S.letters.fade, seg(introQ, 0.35, 1));
+  // Bouquet II's first frames are mostly black (the stems haven't started), so ease it in: Bouquet I stays
+  // readable underneath for longer instead of dipping to black mid-crossfade.
+  if (S.growing.p > 0) S.growing.fade = Math.pow(seg(S.growing.p, 0, 0.12), 2);
+  // Bouquet I's scattered p = 0 glyphs fade up while the intro text is still leaving (no dead black stretch)
+  S.letters.fade = Math.max(S.letters.fade, seg(introQ, 0.15, 0.7));
   // fibers is revealed under the transition once the transition layer is fully opaque
   const fibersUnder = S.transition.fade >= 1 ? 1 : 0;
 
@@ -191,7 +195,7 @@ function updateCards() {
     c.k = k;
     c.el.style.opacity = String(k);
     c.el.style.visibility = k > 0.001 ? 'visible' : 'hidden';
-    c.el.style.transform = reducedMotion ? 'translate(-50%, 0)' : `translate(-50%, ${((1 - k) * 10).toFixed(2)}px)`;
+    c.el.style.transform = reducedMotion ? 'none' : `translateY(${((1 - k) * 10).toFixed(2)}px)`;
   }
 }
 
@@ -349,10 +353,12 @@ function wireGate() {
     }
   });
   // start buffering on intent, or a moment after load (keeps the 6.5 MB file out of the page load)
-  for (const ev of ['pointerenter', 'pointerdown', 'touchstart']) gateBtn.addEventListener(ev, audio.preload, { once: true, passive: true });
-  const later = () => setTimeout(audio.preload, 2500);
-  if (document.readyState === 'complete') later();
-  else window.addEventListener('load', later, { once: true });
+  // Start buffering on intent only (keyboard focus / press), never on a timer: a post-load fetch of the
+  // 6.5 MB track can land inside Lighthouse's trace and wreck the simulated mobile metrics. No hover
+  // either: the gate button covers the viewport, so 'pointerenter' fires on load under a resting pointer.
+  // The tap itself also starts it (unlockAudio sets preload = 'auto' and calls play()).
+  for (const ev of ['focus', 'pointerdown', 'touchstart']) gateBtn.addEventListener(ev, audio.preload, { once: true, passive: true });
+  document.addEventListener('keydown', audio.preload, { once: true, passive: true });
 
   audio.onUnavailable(() => (muteBtn.hidden = true));
   muteBtn.addEventListener('click', () => setMuted(muteBtn.getAttribute('aria-pressed') !== 'true'));

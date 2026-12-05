@@ -1,11 +1,14 @@
 // Finale — dissolve and the line  (W1 owns this file; spec §5.5)
 //
-// When the finale track is entered (first tick with p > 0):
-//   1. Snapshot Bouquet III: copy shared.canvases.fibers into an offscreen layer (drawImage) and sample it
-//      ONCE at grid resolution (one getImageData on a small canvas) into lit cells.
-//   2. Dissolve: the snapshot is drawn as-is (so the hand-off from Bouquet III is invisible), then cell by
-//      cell (noise order, outer cells first) each cell is cut out of the snapshot and becomes a falling
-//      petal glyph: gravity 20–40 px/s², sway sin(t+phase)·12 px, glyph swaps as it turns, fades over 3–5 s.
+// While the finale layer fades in (p 0 → 0.1) it mirrors Bouquet III's live canvas (one drawImage per frame),
+// so the crossfade is pixel-identical. Then:
+//   1. At p = ERODE_FROM (layer opaque; main.js hides Bouquet III and its canvas keeps its last frame), copy
+//      that frame into an offscreen layer and sample it ONCE at grid resolution (one getImageData on a small
+//      canvas) into lit cells.
+//   2. Dissolve, driven by scroll: erosion = max so far of seg(p, ERODE_FROM, ERODE_TO). Each cell has a
+//      threshold (noise + grain, outer cells first); once erosion passes it, the cell is cut out of the
+//      snapshot and becomes a falling petal glyph (time-based): gravity 20–40 px/s², sway sin(t+phase)·12 px,
+//      glyph swaps as it turns, fades over 3–5 s. Stopping the scroll pauses the break-up; nothing jumps.
 //   3. The line (DOM #finale-line) scramble-resolves letter by letter; the real letters hold the layout
 //      the whole time (transparent until they lock) and the cycling glyph is drawn over them via ::after,
 //      so textContent always equals the sentence and nothing reflows.
@@ -24,10 +27,11 @@ import * as audio from '../audio.js';
 export const LINE = 'None of these flowers come close to your beauty.';
 const EM_WORD = 'your';
 
-// timeline (seconds after the finale starts)
-const HOLD = 0.35; // intact snapshot before the first cell breaks
-const DISSOLVE = 2.6; // span over which cells break away
-const LINE_AT = 1.1; // the line starts resolving
+// scroll mapping (finale p)
+const ERODE_FROM = 0.1; // = the layer's fade-in end: nothing breaks before Bouquet III is fully covered
+const ERODE_TO = 0.38;
+const LINE_ERO = 0.6; // erosion at which the line starts (time-based from there)
+const LINE_AT = 0.2; // seconds after that
 const LINE_SPREAD = 1.9; // left-to-right stagger of the letter starts (+ 0.3–0.7 s each, ≈ 2.5 s total)
 const AFTER_DELAY = 2; // heart + replay after the line resolves
 const ALPHA_LEVELS = 8;
@@ -56,6 +60,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
 
   // run state
   let started = false, t0 = 0, attempts = 0, lastT = 0;
+  let captured = false, ero = 0, lineT0 = -1;
   let snap = null; // offscreen copy of Bouquet III's frame
   let snapAlpha = 1;
   let P = null; // particles
@@ -179,9 +184,10 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
   }
 
   function updateLine(el) {
-    if (!letters.length) return;
+    if (!letters.length || lineT0 < 0) return;
+    el -= lineT0; // line clock
     if (reducedMotion) {
-      if (lineState === 'idle' && el >= 0.3) {
+      if (lineState === 'idle' && el >= 0) {
         for (const l of letters) l.el.className = 'ch is-done';
         lineEl.classList.add('is-in');
         lineState = 'done';
@@ -220,6 +226,8 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
   }
 
   function updateAfter(el) {
+    if (lineT0 < 0) return;
+    el -= lineT0;
     if (afterShown || lineState !== 'done' || !afterEl) {
       if (afterShown && !beatOn && !reducedMotion && el > afterShownAt + 1.8) {
         beatOn = true;
@@ -227,7 +235,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       }
       return;
     }
-    const at = (reducedMotion ? 0.3 : LINE_AT) + lineDoneAt + AFTER_DELAY;
+    const at = (reducedMotion ? 0 : LINE_AT) + lineDoneAt + AFTER_DELAY;
     if (el < at) return;
     afterShown = true;
     afterShownAt = el;
@@ -329,7 +337,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       const radial = Math.sqrt(dx * dx + dy * dy) / maxD;
       // fine-grained erosion from the outside in (noise + grain), not big jigsaw blobs
       const nz = noise.n01(c * 0.16, r * 0.16 * (ch / cw));
-      delay[j] = HOLD + DISSOLVE * clamp01(0.36 * nz + 0.46 * (1 - radial) + 0.18 * jit());
+      delay[j] = clamp01(0.36 * nz + 0.46 * (1 - radial) + 0.18 * jit()); // erosion threshold 0..1
     }
     clearOrder = Array.from({ length: n }, (_, j) => j).sort((a, b) => delay[a] - delay[b]);
     clearOrder = { idx: clearOrder.map((j) => lit[j]), at: Float32Array.from(clearOrder.map((j) => delay[j])) };
@@ -344,7 +352,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
     const m = pick.length;
     P = {
       n: m,
-      x0: new Float32Array(m), y0: new Float32Array(m), delay: new Float32Array(m),
+      x0: new Float32Array(m), y0: new Float32Array(m), thr: new Float32Array(m), dt: new Float32Array(m).fill(-1), jd: new Float32Array(m),
       vx: new Float32Array(m), vy: new Float32Array(m), g: new Float32Array(m),
       om: new Float32Array(m), ph: new Float32Array(m), amp: new Float32Array(m),
       rs: new Float32Array(m), rp: new Float32Array(m), life: new Float32Array(m),
@@ -356,7 +364,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       const c = i % cols, r = (i - c) / cols;
       P.x0[a] = ox + c * cw;
       P.y0[a] = oy + (r + 0.5) * ch;
-      P.delay[a] = delay[j];
+      P.thr[a] = delay[j];
       P.vx[a] = rng.range(-9, 9);
       P.vy[a] = rng.range(-16, 5); // a little lift as it lets go
       P.g[a] = rng.range(20, 40);
@@ -366,6 +374,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       P.rs[a] = rng.range(0.5, 1.5) * rng.sign();
       P.rp[a] = rng.range(0, TAU);
       P.life[a] = rng.range(3, 5);
+      P.jd[a] = rng.range(0, 0.45); // a freed glyph rests in its cell briefly before it lets go
       P.k[a] = Math.max(2, Math.min(FALL.length - 1, Math.round(Math.pow(val[j], 0.7) * (FALL.length - 1))));
       P.col[a] = q.index(rgb[j * 3] | 0, rgb[j * 3 + 1] | 0, rgb[j * 3 + 2] | 0);
     }
@@ -389,11 +398,8 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
   }
 
   function begin(t) {
-    const ok = capture();
-    if (!ok && attempts++ < 20) return; // Bouquet III not drawn yet: try again next frame
     started = true;
     t0 = t;
-    if (!ok) { snap = null; P = null; clearOrder = null; }
     if (!swelled) {
       audio.swell(1, 4);
       swelled = true;
@@ -401,8 +407,16 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
     if (!letters.length) buildLine();
   }
 
+  /** Freeze + sample Bouquet III once the finale covers it. Retries a few frames if it isn't drawn yet. */
+  function tryCapture() {
+    if (capture() || attempts++ >= 20) captured = true;
+  }
+
   function rearm() {
     started = false;
+    captured = false;
+    ero = 0;
+    lineT0 = -1;
     attempts = 0;
     snap = null;
     P = null;
@@ -421,8 +435,17 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
     const { n } = P;
     let alive = 0;
     for (let a = 0; a < n; a++) {
-      const tau = el - P.delay[a];
-      if (tau < 0) { alive++; continue; }
+      if (P.dt[a] < 0) {
+        if (P.thr[a] > ero) { alive++; continue; }
+        P.dt[a] = el + P.jd[a];
+      }
+      const tau = el - P.dt[a];
+      if (tau < 0) {
+        // freed but still resting in its cell
+        alive++;
+        batch.add((ALPHA_LEVELS - 1) * nColors + P.col[a], FALL[P.k[a]], P.x0[a], P.y0[a]);
+        continue;
+      }
       const life = P.life[a];
       if (tau >= life) continue;
       alive++;
@@ -453,7 +476,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
   }
 
   function drawAmbient(t, el) {
-    const k = reducedMotion ? 0 : seg(el, DISSOLVE, DISSOLVE + 3);
+    const k = reducedMotion ? 0 : seg(ero, 0.75, 1);
     if (k <= 0) return;
     if (!ambient) buildAmbient();
     ctx.globalAlpha = k;
@@ -473,10 +496,17 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, w, h);
-    stars.draw(ctx, w, h, reducedMotion ? 0 : t, 0.25 + 0.75 * seg(el, 0.5, 3));
+    stars.draw(ctx, w, h, reducedMotion ? 0 : t, 0.25 + 0.75 * ero);
+
+    // before erosion: mirror Bouquet III's live frame exactly (the layer is still fading in over it)
+    if (!captured) {
+      const src = shared.canvases && shared.canvases.fibers;
+      if (src && src.width > 1) ctx.drawImage(src, 0, 0, w, h);
+      return;
+    }
 
     // soft warm glow behind the line
-    const glow = seg(el, LINE_AT, LINE_AT + 2.5);
+    const glow = lineT0 < 0 ? 0 : seg(el - lineT0, LINE_AT, LINE_AT + 2.5);
     if (glow > 0) {
       const gr = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) * 0.55);
       gr.addColorStop(0, `rgba(255,105,180,${(0.07 * glow).toFixed(3)})`);
@@ -487,19 +517,19 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
 
     if (snap) {
       if (reducedMotion) {
-        snapAlpha = 1 - seg(el, 0.2, 1.8);
+        snapAlpha = 1 - seg(ero, 0, 0.7);
       } else {
         if (clearOrder) {
           const { idx, at } = clearOrder;
           const sctx = snap.ctx;
-          while (clearPtr < idx.length && at[clearPtr] <= el) {
+          while (clearPtr < idx.length && at[clearPtr] <= ero) {
             const i = idx[clearPtr++];
             const c = i % cols, r = (i - c) / cols;
             sctx.clearRect(ox + c * cw - 0.5, oy + r * ch - 0.5, cw + 1, ch + 1);
           }
         }
         // the intact image dims a little as it erodes, then the remainder fades
-        snapAlpha = (1 - 0.35 * seg(el, HOLD, HOLD + DISSOLVE * 0.8)) * (1 - seg(el, HOLD + DISSOLVE * 0.8, HOLD + DISSOLVE + 0.5));
+        snapAlpha = (1 - 0.3 * seg(ero, 0, 0.8)) * (1 - seg(ero, 0.8, 1));
       }
       if (snapAlpha > 0) {
         ctx.globalAlpha = snapAlpha;
@@ -538,6 +568,11 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       lastT = t;
       if (!started && p > 0) begin(t);
       const el = started ? t - t0 : 0;
+      if (started && !captured && p >= ERODE_FROM) tryCapture();
+      if (captured) {
+        ero = Math.max(ero, seg(p, ERODE_FROM, ERODE_TO));
+        if (lineT0 < 0 && ero >= LINE_ERO) lineT0 = el;
+      }
       setUi(started ? seg(p, 0, 0.1) : 0);
       if (started) {
         updateLine(el);
@@ -554,7 +589,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion, shared }) {
       rearm();
     },
     // for QA / main.js
-    getState: () => ({ started, t: started ? lastT - t0 : 0, particles: P ? P.n : 0, line: lineState, after: afterShown }),
+    getState: () => ({ started, captured, erosion: +ero.toFixed(3), t: started ? lastT - t0 : 0, particles: P ? P.n : 0, line: lineState, after: afterShown }),
     rearm,
   };
 }
