@@ -38,6 +38,8 @@ const THROAT = [255, 247, 196];
 const FRECKLED = new Set(['crimson', 'pink']);
 const ASSEMBLE_END = 0.55;
 const BACKING = 0.18;
+const HOLD_FPS = 15; // the settled bouquet redraws (sway + shimmer + twinkle) at this rate
+const SHIMMER_FRAC = 0.04; // cells swapped per redraw (≈ 2.5–3% of lit cells per 60 fps frame-equivalent)
 
 // Landscape layout in design units: [cx, cy, L, color]. Index = id; DRAW_ORDER = back -> front.
 const LAYOUT = [
@@ -88,7 +90,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   let ctx = null, w = 0, h = 0, dpr = 1, p = 0;
   let layers = []; // [{ id, canvas, x0, y0, cells:Int32Array, codes, keys, flower }] base first, then DRAW_ORDER
   let compLayer = null; // Int16Array: layer index owning each composite cell (-1 none)
-  let lit = null, sparkle = null, frame = 0;
+  let lit = null, shimmerCells = null, shimmerIdx = null, frame = 0, lastStep = -1;
   let particles = null, particleStyles = null, glow = null, backingStyles = [];
   const uv = { t: 0, d: 0, side: 0 }, local = [0, 0];
 
@@ -430,14 +432,35 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
     const g2c = g2.getContext('2d');
     g2c.imageSmoothingEnabled = true;
     g2c.drawImage(g1, 0, 0, g2.width, g2.height);
-    glow = [g1, g2];
+    // pre-blend both glow passes into one 1/4-res canvas: a single additive blit per frame
+    const gm = document.createElement('canvas');
+    gm.width = g1.width; gm.height = g1.height;
+    const gmc = gm.getContext('2d');
+    gmc.imageSmoothingEnabled = true;
+    gmc.globalCompositeOperation = 'lighter';
+    gmc.globalAlpha = 0.2;
+    gmc.drawImage(g1, 0, 0);
+    gmc.globalAlpha = 0.22;
+    gmc.drawImage(g2, 0, 0, gm.width, gm.height);
+    glow = gm;
 
     // lit composite cells -> particles + shimmer
     const litList = [];
     for (let i = 0; i < n; i++) if (grid.isLit(i)) litList.push(i);
     lit = Int32Array.from(litList);
+    // shimmer candidates: ramp-glyph cells in a seeded random order; each step swaps one slice
     const sr = rng.fork('cell-light');
-    sparkle = Float32Array.from({ length: n }, () => sr());
+    const cand = [];
+    for (const i of lit) {
+      const idx = RAMP_INDEX.get(charOf(grid.code[i]));
+      if (idx !== undefined) cand.push(i);
+    }
+    for (let k = cand.length - 1; k > 0; k--) {
+      const m = Math.floor(sr() * (k + 1));
+      const tmp = cand[k]; cand[k] = cand[m]; cand[m] = tmp;
+    }
+    shimmerCells = Int32Array.from(cand);
+    shimmerIdx = Int8Array.from(cand, (i) => RAMP_INDEX.get(charOf(grid.code[i])));
     buildParticles();
     frame = 0;
   }
@@ -479,11 +502,12 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
     grid.applyFont(ctx);
     const q = (p / ASSEMBLE_END) * 0.8; // delay (≤0.35) + travel (0.45) fit in the first 55%
     const P = particles, NS = grid.styles.length;
+    const rest = 0.28 + 0.12 * seg(p, 0, 0.2); // resting alpha of not-yet-moving glyphs
     for (let j = 0; j < P.count; j++) {
       const k = easeOutCubic(clamp01((q - P.delay[j]) / 0.45));
-      // before they move, only 1 in 19 is visible (and dim) behind the intro title
-      if (k === 0 && j % 19 !== 0) continue;
-      const alpha = k === 0 ? 0.085 : Math.max(0.09, smoothstep(0, 0.7, k));
+      // before they move, 1 in 5 is visible: sparse but present while the intro title scrolls away
+      if (k === 0 && j % 5 !== 0) continue;
+      const alpha = k === 0 ? rest : Math.max(rest, smoothstep(0, 0.7, k));
       const level = Math.min(11, Math.floor(alpha * 12));
       batch.add(level * NS + P.key[j], P.code[j], P.sx[j] + (P.tx[j] - P.sx[j]) * k, P.sy[j] + (P.ty[j] - P.sy[j]) * k);
     }
@@ -511,28 +535,26 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.imageSmoothingEnabled = true;
-    ctx.globalAlpha = a * 0.2 * k;
-    ctx.drawImage(glow[0], 0, 0, w, h);
-    ctx.globalAlpha = a * 0.22 * k;
-    ctx.drawImage(glow[1], 0, 0, w, h);
+    ctx.globalAlpha = a * k;
+    ctx.drawImage(glow, 0, 0, w, h);
     ctx.restore();
   }
 
   function shimmer() {
     grid.applyFont(ctx);
     const cols = grid.cols;
-    const f = frame * 0.61803398875;
-    for (let j = 0; j < lit.length; j++) {
-      const i = lit[j];
-      if ((sparkle[i] + f) % 1 >= 0.03) continue;
-      const idx = RAMP_INDEX.get(charOf(grid.code[i]));
-      if (idx === undefined) continue;
+    const N = shimmerCells.length;
+    const size = Math.ceil(N * SHIMMER_FRAC);
+    const start = (frame * size) % Math.max(1, N);
+    for (let q = 0; q < size; q++) {
+      const j = (start + q) % N;
+      const i = shimmerCells[j];
       const L = layers[compLayer[i]];
       const c = i % cols, r = (i - c) / cols;
-      const step = Math.floor((((sparkle[i] * 137 + frame * 0.381966) % 1) * 7)) - 3;
+      const step = ((j * 7 + frame * 3) % 7) - 3;
       // repaint the cell with its own backing tint (batched per bucket), then the swapped glyph
       backBatch.add(grid.bucket[i], 0, grid.cellX(c) + L.dx - 0.3, grid.cellY(r) + L.dy - 0.3);
-      batch.add(grid.bucket[i], RAMP[Math.max(0, Math.min(RAMP.length - 1, idx + step))], grid.textX(c) + L.dx, grid.textY(r) + L.dy);
+      batch.add(grid.bucket[i], RAMP[Math.max(0, Math.min(RAMP.length - 1, shimmerIdx[j] + step))], grid.textX(c) + L.dx, grid.textY(r) + L.dy);
     }
     for (const [key, g] of backBatch.groups) {
       if (!g.n) continue;
@@ -551,10 +573,20 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       w = W; h = H; dpr = DPR;
       ctx = setupCanvas(canvas, w, h, dpr);
       rebuild();
+      lastStep = -1;
     },
     setProgress(v) { p = clamp01(v); },
     tick(t) {
       if (!ctx || !particles) return;
+      // settled states only redraw when something visible changed: the canvas keeps its pixels
+      const holding = reducedMotion || p >= ASSEMBLE_END;
+      if (holding) {
+        const step = reducedMotion ? Math.round(p * 400) : Math.floor(t * HOLD_FPS);
+        if (step === lastStep) return;
+        lastStep = step;
+      } else {
+        lastStep = -1;
+      }
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, w, h);
@@ -581,7 +613,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
         frame++;
       }
     },
-    start() {},
+    start() { lastStep = -1; },
     stop() {},
     destroy() { layers = []; particles = null; lit = null; ctx = null; },
   };

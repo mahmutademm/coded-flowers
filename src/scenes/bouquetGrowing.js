@@ -440,29 +440,27 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       const M = new Affine().translate(cx, cy).rotate(f.facing).scale(1, Math.cos(tiltE)).rotate(ang);
       const depth = pt.kind === 'outer' ? 0.8 : 1;
       rasterPetal(M, params, (c, r, x, y, t, d, side, mid) => {
-        let b = (0.32 + 0.68 * (1 - Math.pow(d, 1.8))) * (0.85 + 0.15 * (1 - t)) * depth;
-        b *= 1 + (hash01(c * 131 + r, 7) - 0.5) * 0.14;
-        // throat white -> pink tip, dithered boundaries
-        const tt = smoothstep(0.08, 0.75, t) + (hash01(c, r) - 0.5) * 0.35;
-        let hue = tt < 0.33 ? 1 : tt < 0.72 ? 2 : 3;
+        // calm shading (as Bouquet I): brightness from the midrib distance, dense glyph family,
+        // pale throat only in the inner quarter, pink beyond, a darker (not sparser) rim
+        let b = (0.55 + 0.45 * (1 - d * d)) * (0.9 + 0.1 * (1 - t)) * depth;
+        b *= 1 + (hash01(c * 131 + r, 7) - 0.5) * 0.08;
+        const tt = t + (hash01(c, r) - 0.5) * 0.1;
+        let hue = tt < 0.24 ? 1 : tt < 0.42 ? 2 : 3;
         if (o < 0.45 && t > 0.3) hue = 0; // green-tinged bud
         let ch, ri = -1;
-        if (d > 0.8) {
-          // soft dim rim separates overlapping petals
-          ri = rampIdx(0.2 + 0.2 * hash01(c, r * 7), 0, 1);
+        if (d > 0.84) {
+          b *= 0.6;
+          ri = rampIdx(0.5 + 0.12 * hash01(c * 3, r), 0, 1);
           ch = RAMP_CODES[ri];
-          b = 0.42 * depth;
-          hue = 3;
-        } else if (mid !== C.dash && d < 0.1 && t > 0.1 && t < 0.9) {
+        } else if (mid !== C.dash && d < 0.09 && t > 0.12 && t < 0.88) {
           ch = mid;
-          b = Math.min(1, b + 0.08);
-        } else if (o > 0.6 && t > 0.2 && t < 0.5 && d < 0.65 && nz.n2(x * 0.08 + f.id, y * 0.08) > 0.62) {
-          // stargazer freckles
-          ch = C.dot;
+          b = Math.min(1, b + 0.06);
+        } else if (o > 0.6 && t > 0.24 && t < 0.5 && d < 0.6 && nz.n2(x * 0.09 + f.id, y * 0.09) > 0.72) {
+          ch = C.dot; // a few stargazer freckles
           hue = 4;
           b = 0.7;
         } else {
-          ri = rampIdx(b, 0.18, 1);
+          ri = rampIdx(b, 0.62, 1);
           ch = RAMP_CODES[ri];
         }
         put(c, r, ch, base + hue * LV + levelOf(b), f.id, ri);
