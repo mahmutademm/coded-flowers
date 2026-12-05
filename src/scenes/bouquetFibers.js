@@ -25,18 +25,49 @@ function decode(src) {
 // Shared, decoded source: the transition uses exactly the same pixels and camera.
 export function preload() {
   if (!photosPromise) photosPromise = Promise.all([decode(PHOTO), decode(GLOW)])
-    .then(([photo, glow]) => ({ photo, glow }));
+    .then(([photo, glow]) => ({ photo, glow, bounds: bouquetBounds(photo) }));
   return photosPromise;
 }
 
-export function getPhotoLayout(w, h, isMobile, sourceWidth, sourceHeight) {
-  const aspect = sourceWidth / sourceHeight;
-  // The source includes black padding: 95% image height puts the visible
-  // desktop bouquet at about 83% of the viewport. Keep the mobile camera.
-  const width = Math.min(w * (isMobile ? 1.38 : 0.84), h * (isMobile ? 0.70 : 0.95) * aspect);
+// Normalized bounding box of the lit (non-black) bouquet inside the padded photo.
+function bouquetBounds(photo) {
+  const sw = 256, sh = Math.max(1, Math.round(sw * photo.naturalHeight / photo.naturalWidth));
+  const layer = createLayer(sw, sh, 1, { willReadFrequently: true });
+  layer.ctx.drawImage(photo, 0, 0, sw, sh);
+  const px = layer.ctx.getImageData(0, 0, sw, sh).data;
+  let x0 = sw, y0 = sh, x1 = 0, y1 = 0;
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const k = (y * sw + x) * 4;
+    if (Math.max(px[k], px[k + 1], px[k + 2]) <= 28) continue;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (x1 <= x0 || y1 <= y0) return { x0: 0, y0: 0, x1: 1, y1: 1 };
+  return { x0: x0 / sw, y0: y0 / sh, x1: (x1 + 1) / sw, y1: (y1 + 1) / sh };
+}
+
+// One camera for Bouquet III and the transition: both call this with the same photo, so every
+// ASCII cell resolves onto the fiber render exactly underneath it.
+export function getPhotoLayout(w, h, photos) {
+  const { photo, bounds: bb } = photos;
+  const aspect = photo.naturalWidth / photo.naturalHeight;
+  let width;
+  let x, y;
+  if (w / h < 0.8) {
+    // Portrait: the visible bouquet (not the padded photo) spans ~94% of the width, a bit above center.
+    const bw = bb.x1 - bb.x0, bh = (bb.y1 - bb.y0) / aspect;
+    width = Math.min(w * 0.94 / bw, h * 0.74 / bh);
+    const height = width / aspect;
+    x = w / 2 - (bb.x0 + bb.x1) / 2 * width;
+    y = h * 0.45 - (bb.y0 + bb.y1) / 2 * height;
+  } else {
+    // The source includes black padding: 95% image height puts the visible
+    // desktop bouquet at about 83% of the viewport.
+    width = Math.min(w * 0.84, h * 0.95 * aspect);
+    x = (w - width) / 2;
+    y = (h - width / aspect) * 0.42;
+  }
   const height = width / aspect;
-  return { x: (w - width) / 2, y: (h - height) * (isMobile ? 0.43 : 0.42), width, height,
-    scale: width / sourceWidth };
+  return { x, y, width, height, bouquetWidth: (bb.x1 - bb.x0) * width };
 }
 
 function analyze(photo) {
@@ -46,84 +77,127 @@ function analyze(photo) {
   layer.ctx.drawImage(photo, 0, 0, width, height);
   const pixels = layer.ctx.getImageData(0, 0, width, height).data;
   const count = width * height;
-  const lum = new Float32Array(count), blur = new Float32Array(count), mask = new Uint8Array(count);
+  const lum = new Float32Array(count), mask = new Uint8Array(count);
   const gx = new Float32Array(count), gy = new Float32Array(count), magnitude = new Float32Array(count);
+  const channels = Array.from({ length: 3 }, () => new Float32Array(count));
+  const edgeClass = new Uint8Array(count);
   for (let i = 0; i < count; i++) {
     const k = i * 4;
     lum[i] = (0.2126 * pixels[k] + 0.7152 * pixels[k + 1] + 0.0722 * pixels[k + 2]) / 255;
     mask[i] = Math.max(pixels[k], pixels[k + 1], pixels[k + 2]) > 24 ? 1 : 0;
   }
-  // Separable-equivalent 1px Gaussian; no browser filter support needed.
+  // Blur RGB independently before Sobel: two similarly bright overlapping
+  // petals can still have a strong magenta/cream color boundary.
   for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
     const i = y * width + x;
-    blur[i] = (lum[i - width - 1] + 2 * lum[i - width] + lum[i - width + 1]
-      + 2 * lum[i - 1] + 4 * lum[i] + 2 * lum[i + 1]
-      + lum[i + width - 1] + 2 * lum[i + width] + lum[i + width + 1]) / 16;
-  }
-  const interior = [], edges = [], weights = [];
-  let totalWeight = 0;
-  for (let y = 2; y < height - 2; y++) for (let x = 2; x < width - 2; x++) {
-    const i = y * width + x, k = i * 4;
-    if (!mask[i]) continue;
-    gx[i] = (blur[i - width + 1] + 2 * blur[i + 1] + blur[i + width + 1]
-      - blur[i - width - 1] - 2 * blur[i - 1] - blur[i + width - 1]) / 4;
-    gy[i] = (blur[i + width - 1] + 2 * blur[i + width] + blur[i + width + 1]
-      - blur[i - width - 1] - 2 * blur[i - width] - blur[i - width + 1]) / 4;
-    const m = magnitude[i] = Math.hypot(gx[i], gy[i]);
-    if (lum[i] > 0.07) interior.push(i);
-    // Bright petal rims, including overlapping petals. Reject the dark freckles so
-    // hairs describe the petals rather than turning every spot into a white burr.
-    const petal = pixels[k] > 145 && pixels[k] > pixels[k + 1] * 1.02
-      && pixels[k + 1] > 115 && pixels[k + 2] > pixels[k + 1] * 0.9;
-    const leafRim = pixels[k + 1] > 60 && pixels[k + 1] > pixels[k] * 1.12 && m > 0.17;
-    const awayX = Math.max(0, Math.min(width - 1, Math.round(x - gx[i] / (m || 1) * 6)));
-    const awayY = Math.max(0, Math.min(height - 1, Math.round(y - gy[i] / (m || 1) * 6)));
-    const away = awayY * width + awayX;
-    // A pink-to-white color band inside a petal is not its boundary. Require
-    // a real silhouette or a darker overlapping surface beyond the bright rim.
-    const rim = !mask[away] || pixels[away * 4] < pixels[k] - 65;
-    if (m > 0.105 && rim && (petal || leafRim)) {
-      edges.push(i);
-      totalWeight += Math.pow(m, 1.35) * (petal ? 1 : 0.18);
-      weights.push(totalWeight);
+    for (let c = 0; c < 3; c++) {
+      channels[c][i] = (pixels[(i - width - 1) * 4 + c] + 2 * pixels[(i - width) * 4 + c] + pixels[(i - width + 1) * 4 + c]
+        + 2 * pixels[(i - 1) * 4 + c] + 4 * pixels[i * 4 + c] + 2 * pixels[(i + 1) * 4 + c]
+        + pixels[(i + width - 1) * 4 + c] + 2 * pixels[(i + width) * 4 + c] + pixels[(i + width + 1) * 4 + c]) / (16 * 255);
     }
   }
-  return { width, height, pixels, lum, mask, gx, gy, magnitude, interior, edges, weights, totalWeight };
+  const interior = [];
+  for (let y = 2; y < height - 2; y++) for (let x = 2; x < width - 2; x++) {
+    const i = y * width + x;
+    if (!mask[i]) continue;
+    if (lum[i] > 0.07) interior.push(i);
+    for (const channel of channels) {
+      const dx = (channel[i - width + 1] + 2 * channel[i + 1] + channel[i + width + 1]
+        - channel[i - width - 1] - 2 * channel[i - 1] - channel[i + width - 1]) / 4;
+      const dy = (channel[i + width - 1] + 2 * channel[i + width] + channel[i + width + 1]
+        - channel[i - width - 1] - 2 * channel[i - width] - channel[i - width + 1]) / 4;
+      const m = Math.hypot(dx, dy);
+      if (m > magnitude[i]) { gx[i] = dx; gy[i] = dy; magnitude[i] = m; }
+    }
+  }
+  const pools = { inner: { edges: [], weights: [], totalWeight: 0 }, outer: { edges: [], weights: [], totalWeight: 0 } };
+  for (let y = 4; y < height - 4; y++) for (let x = 4; x < width - 4; x++) {
+    const i = y * width + x, k = i * 4, m = magnitude[i];
+    if (!mask[i]) continue;
+    const petal = pixels[k] > 110 && pixels[k] > pixels[k + 1] * 1.02
+      && pixels[k + 1] > 55 && pixels[k + 2] > pixels[k + 1] * 0.86;
+    const leaf = pixels[k + 1] > pixels[k] * 1.12 && pixels[k + 1] > 65;
+    const outer = !mask[i - 3] || !mask[i + 3] || !mask[i - 3 * width] || !mask[i + 3 * width];
+    if ((!petal && !(outer && leaf)) || m < (outer ? 0.12 : 0.065)) continue;
+    // Thin the band along its normal, retaining connected overlap contours.
+    const dx = Math.round(gx[i] / m), dy = Math.round(gy[i] / m);
+    if (m < magnitude[i + dy * width + dx] || m < magnitude[i - dy * width - dx]) continue;
+    // Small dark freckles have little coherent gradient along their tangent.
+    const tx = -dy * 2, ty = dx * 2;
+    const before = i - ty * width - tx, after = i + ty * width + tx;
+    const coherence = Math.abs(gx[before] * gx[after] + gy[before] * gy[after])
+      / Math.max(0.0001, magnitude[before] * magnitude[after]);
+    if (!outer && coherence < 0.72) continue;
+    const pool = outer ? pools.outer : pools.inner;
+    pool.edges.push(i);
+    pool.totalWeight += Math.pow(m, 0.8) * (petal ? 1 : 0.18);
+    pool.weights.push(pool.totalWeight);
+    edgeClass[i] = outer ? 1 : 2;
+  }
+  return { width, height, pixels, lum, mask, gx, gy, magnitude, interior, pools, edgeClass };
 }
 
-function weightedEdge(data, rng) {
-  const target = rng() * data.totalWeight;
-  let lo = 0, hi = data.weights.length - 1;
+function weightedEdge(pool, rng) {
+  const target = rng() * pool.totalWeight;
+  let lo = 0, hi = pool.weights.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (data.weights[mid] < target) lo = mid + 1; else hi = mid;
+    if (pool.weights[mid] < target) lo = mid + 1; else hi = mid;
   }
-  return data.edges[lo];
+  return pool.edges[lo];
 }
 
 function makeStrands(data, count, rng) {
   const groups = Array.from({ length: 8 }, () => []);
-  const { width, height, lum, mask, gx, gy, pixels } = data;
+  const tint = Array.from({ length: 8 }, () => [0, 0, 0, 0]);
+  const { width, height, lum, mask, gx, gy, pixels, pools } = data;
   const at = (x, y) => Math.max(0, Math.min(height - 1, Math.round(y))) * width
     + Math.max(0, Math.min(width - 1, Math.round(x)));
-  if (!data.edges.length) return groups;
+  const tileCols = Math.ceil(width / 8), density = new Uint16Array(tileCols * Math.ceil(height / 8));
+  const silhouetteCap = Math.max(6, Math.round(count / 12000 * 16));
+  let outerCount = 0;
   for (let id = 0; id < count; id++) {
-    const i = weightedEdge(data, rng), x = i % width, y = Math.floor(i / width);
-    // Sobel points toward light: start by turning it toward the darker side.
+    // At least two thirds of the budget belongs to overlapping petal edges.
+    let pool = id % 3 === 0 && pools.outer.edges.length ? pools.outer : pools.inner;
+    if (!pool.edges.length) pool = pools.outer;
+    if (!pool.edges.length) break;
+    let i = weightedEdge(pool, rng);
+    if (pool === pools.outer) {
+      let tile;
+      for (let attempt = 0; attempt < 24; attempt++) {
+        tile = Math.floor(i % width / 8) + Math.floor(i / width / 8) * tileCols;
+        if (density[tile] < silhouetteCap) break;
+        i = weightedEdge(pool, rng);
+      }
+      tile = Math.floor(i % width / 8) + Math.floor(i / width / 8) * tileCols;
+      if (density[tile] >= silhouetteCap && pools.inner.edges.length) i = weightedEdge(pools.inner, rng);
+      else { density[tile]++; outerCount++; }
+    }
+    const x = i % width, y = Math.floor(i / width);
     let theta = Math.atan2(-gy[i], -gx[i]);
     const nx = Math.cos(theta), ny = Math.sin(theta);
-    const ahead = at(x + nx * 3, y + ny * 3), behind = at(x - nx * 3, y - ny * 3);
+    const ahead = at(x + nx * 4, y + ny * 4), behind = at(x - nx * 4, y - ny * 4);
     if ((!mask[behind] && mask[ahead]) || (mask[ahead] === mask[behind] && lum[ahead] > lum[behind])) theta += Math.PI;
     theta += rng.range(-25, 25) * Math.PI / 180;
-    const length = 5 + Math.pow(rng(), 1.8) * 17, vx = Math.cos(theta) * length, vy = Math.sin(theta) * length;
-    const bend = rng.range(-0.28, 0.28);
-    const green = pixels[i * 4 + 1] > pixels[i * 4] ? 1 : 0;
-    const bucket = rng.int(0, 3) * 2 + green;
-    // Packed per strand: root, tip vector, control vector, stable noise id.
-    groups[bucket].push(x + rng.range(-0.7, 0.7), y + rng.range(-0.7, 0.7), vx, vy,
+    const length = rng.range(10, 30), vx = Math.cos(theta) * length, vy = Math.sin(theta) * length;
+    const bend = rng.range(-0.32, 0.32);
+    // Sample just inside the boundary too, so white rims inherit the petal pink.
+    let colorAt = i, saturation = -1;
+    for (const sample of [i, ahead, behind]) {
+      const k = sample * 4, sat = pixels[k] - pixels[k + 1];
+      if (mask[sample] && pixels[k + 2] > pixels[k + 1] * 0.8 && sat > saturation) {
+        colorAt = sample; saturation = sat;
+      }
+    }
+    const k = colorAt * 4, r = pixels[k], g = pixels[k + 1], b = pixels[k + 2];
+    const colorBucket = g > r ? 3 : g < r * 0.55 ? 0 : g < r * 0.84 ? 1 : 2;
+    const bucket = colorBucket * 2 + rng.int(0, 1);
+    tint[bucket][0] += r; tint[bucket][1] += g; tint[bucket][2] += b; tint[bucket][3]++;
+    groups[bucket].push(x + rng.range(-0.65, 0.65), y + rng.range(-0.65, 0.65), vx, vy,
       vx * 0.48 - vy * bend, vy * 0.48 + vx * bend, id * 0.173);
   }
-  return groups.map((group) => new Float32Array(group));
+  const colors = tint.map(([r, g, b, n]) => [r, g, b].map(v => Math.round(255 * 0.68 + v / Math.max(1, n) * 0.32)).join(','));
+  return { groups: groups.map(group => new Float32Array(group)), colors, outerCount };
 }
 
 function bakeInterior(data, count, rng) {
@@ -168,12 +242,20 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
   const rng = makeRng(seed).fork('bouquet-fibers');
   const noise = makeNoise(rng.fork('sway').seed);
   let ctx, w = 0, h = 0, p = 0, dpr = 1, photos, data, interior, base, layout;
-  let strands = [], streaks = [], stride = 1, slowFrames = 0, lastStaticP = -1, lastTickAt = 0;
-  const strandBudget = isMobile ? 5000 : 12000;
+  let lastStep = -1, strands = [], strandColors = [], outerStrands = 0, streaks = [], stride = 1, slowFrames = 0, lastStaticP = -1, lastTickAt = 0;
+  const strandBudget = isMobile ? 6000 : 12000;
+  // Hair density follows the on-screen bouquet size (desktop: 12k strands over ~840 px).
+  let drawFrac = 1, hairLength = 1, hairAlpha = 1;
 
   function rebuild() {
     if (!data || !w || !h) return;
-    layout = getPhotoLayout(w, h, isMobile, data.width, data.height);
+    layout = getPhotoLayout(w, h, photos);
+    layout.scale = layout.width / data.width;
+    const size = clamp01(layout.bouquetWidth / 840);
+    const want = Math.max(3000, Math.min(strandBudget, Math.round(12000 * Math.pow(size, 1.1))));
+    drawFrac = want / strandBudget;
+    hairLength = Math.pow(size, 0.6);
+    hairAlpha = 0.72 + 0.28 * size;
     base = createLayer(w, h, dpr);
     const b = base.ctx, { x, y, width, height } = layout;
     b.globalAlpha = 0.35;
@@ -189,12 +271,12 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       const i = data.interior[srng.int(0, data.interior.length - 1)], k = i * 4;
       return { x: srng.range(-0.5, 1.5), y: Math.floor(i / data.width) / data.height,
         length: srng.range(40, isMobile ? 220 : 500), speed: srng.range(12, 38),
-        alpha: srng.range(0.04, 0.105), color: `rgb(${Math.round(170 + data.pixels[k] * 0.33)},${Math.round(170 + data.pixels[k + 1] * 0.33)},${Math.round(180 + data.pixels[k + 2] * 0.29)})` };
+        alpha: srng.range(0.08, 0.16), color: `rgb(${Math.round(170 + data.pixels[k] * 0.33)},${Math.round(170 + data.pixels[k + 1] * 0.33)},${Math.round(180 + data.pixels[k + 2] * 0.29)})` };
     });
     // A few broader threads cross the petals above the fine background lines.
     // Bake tapered ends and soft 3px edges once, without ctx.filter/shadowBlur.
     const arng = rng.fork('accent-streaks');
-    const accentCount = isMobile ? 3 : 5;
+    const accentCount = isMobile ? 7 : 11;
     for (let j = 0; j < accentCount; j++) {
       const row = 0.30 + j / (accentCount - 1) * 0.46;
       let i = data.interior[0];
@@ -218,7 +300,7 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       }
       streaks.push({ y: row, length: arng.range(isMobile ? 180 : 380, isMobile ? 300 : 650),
         center: arng.range(0.35, 0.65), phase: arng.range(0, Math.PI * 2),
-        alpha: arng.range(0.14, 0.18), sprite: sprite.canvas });
+        alpha: arng.range(0.18, 0.22), sprite: sprite.canvas });
     }
     lastStaticP = -1;
   }
@@ -228,7 +310,8 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
       photos = await preload();
       data = analyze(photos.photo);
       interior = bakeInterior(data, isMobile ? 12000 : 18000, rng.fork('interior'));
-      strands = makeStrands(data, strandBudget, rng.fork('edges'));
+      const geometry = makeStrands(data, strandBudget, rng.fork('edges'));
+      strands = geometry.groups; strandColors = geometry.colors; outerStrands = geometry.outerCount;
       rebuild();
     },
     resize(W, H, DPR) {
@@ -240,11 +323,18 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
     tick(t) {
       if (!ctx || !base) return;
       if (reducedMotion && lastStaticP === p) return;
+      // Mobile: while p is still, the slow 2 px sway redraws at 30 fps (halves fill cost on phones).
+      if (isMobile && lastStaticP === p) {
+        const step = Math.floor(t * 30);
+        if (step === lastStep) return;
+        lastStep = step;
+      }
       const started = performance.now();
       const frameMs = lastTickAt ? started - lastTickAt : 0;
       lastTickAt = started;
       const growth = reducedMotion ? 1 : smoothstep(0.15, 0.6, p);
       const time = reducedMotion ? 0 : t;
+      const strandScale = growth * hairLength / layout.scale; // screen-px hair length
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#000';
@@ -259,18 +349,18 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
         ctx.globalCompositeOperation = 'lighter';
         for (let b = 0; b < strands.length; b++) {
           const group = strands[b], path = new Path2D();
-          for (let i = 0; i < group.length; i += 7 * stride) {
+          const end = Math.floor(group.length / 7 * drawFrac) * 7;
+          for (let i = 0; i < end; i += 7 * stride) {
             const x = group[i], y = group[i + 1];
-            const sway = reducedMotion ? 0 : noise.n2(time * 0.6, group[i + 6]) * 2;
+            const sway = reducedMotion ? 0 : noise.n2(time * 0.6, group[i + 6]) * 2 / layout.scale;
             path.moveTo(x, y);
-            path.quadraticCurveTo(x + group[i + 4] * growth - sway * 0.25,
-              y + group[i + 5] * growth + sway * 0.25,
-              x + group[i + 2] * growth + sway, y + group[i + 3] * growth + sway * 0.55);
+            path.quadraticCurveTo(x + group[i + 4] * strandScale - sway * 0.25,
+              y + group[i + 5] * strandScale + sway * 0.25,
+              x + group[i + 2] * strandScale + sway, y + group[i + 3] * strandScale + sway * 0.55);
           }
-          const alpha = (0.26 + (b >> 1) * 0.125) * Math.min(1, growth * 3);
-          // 85% white, 15% local-petal tint, grouped with the alpha buckets.
-          ctx.strokeStyle = b % 2 ? `rgba(238,248,219,${alpha})` : `rgba(255,227,241,${alpha})`;
-          ctx.lineWidth = (0.5 + (b >> 1) * 0.12) / Math.max(0.85, layout.scale);
+          const alpha = (b % 2 ? 0.50 : 0.28) * Math.min(1, growth * 3) * hairAlpha;
+          ctx.strokeStyle = `rgba(${strandColors[b]},${alpha})`;
+          ctx.lineWidth = (b % 2 ? 0.65 : 0.4) / layout.scale;
           ctx.stroke(path);
         }
         ctx.restore();
@@ -298,12 +388,14 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
         ctx.restore();
       }
       // Protect slow devices without a second RAF or changing the deterministic geometry.
-      if (performance.now() - started > 22 || (frameMs > 22 && frameMs < 200)) slowFrames++; else slowFrames = 0;
+      // (mobile redraws at 30 fps while p is still, so its normal gap between drawn frames is ~33 ms)
+      const slowGap = isMobile && lastStaticP === p ? 45 : 22;
+      if (performance.now() - started > 22 || (frameMs > slowGap && frameMs < 200)) slowFrames++; else slowFrames = 0;
       if (slowFrames >= 60 && stride < 4) { stride *= 2; slowFrames = 0; }
       lastStaticP = p;
     },
     getLayout: () => layout,
-    getState: () => ({ ready: !!base, strands: Math.ceil(strandBudget / stride), stride, progress: p }),
+    getState: () => ({ ready: !!base, strands: Math.ceil(strandBudget * drawFrac / stride), stride, silhouetteStrands: Math.ceil(outerStrands / stride), progress: p }),
     start() { lastStaticP = -1; slowFrames = 0; lastTickAt = 0; },
     stop() { slowFrames = 0; lastTickAt = 0; },
     destroy() { base = interior = data = photos = null; strands = []; streaks = []; ctx = null; },
