@@ -8,6 +8,8 @@ A love gift made of code: three bouquets of code-drawn flowers that appear as yo
 
 Built with Vite, vanilla JS, Canvas 2D and GSAP ScrollTrigger.
 
+**Live:** https://coded-flowers.vercel.app
+
 ## Develop
 
 ```bash

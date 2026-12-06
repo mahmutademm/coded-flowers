@@ -36,3 +36,4 @@ Next:
 Agents open: W1 4218db95 (running), W3 f4478a6e, QA 5edddc15, reviewer b2b9c040 (plan menu, do NOT approve), codex W2 3d1575d7 + W4 491f0bc2 (Codex limit until 21:28).
 - 20:31 RESUMED. Lead verified shots/lead9 (transition legible, mobile fibers ok). QA rerun running. Vercel logged in (mahmutademerginn-1883).
 - 20:47 QA rerun 68/73 -> after seed-glyph tweak only desktop black-frame metric fails; lead judged visually OK (glyph field, JPEG metric). P-m-2 33.3ms p95 headless borderline accepted. Next: repo + deploy.
+- 20:58 DEPLOYED https://coded-flowers.vercel.app (Lighthouse live 98/100, QA live 68/71 known items). Repo https://github.com/mahmutademm/coded-flowers (public). Auto-deploy pending: owner must connect GitHub login on Vercel, then run 'npx vercel git connect'.
