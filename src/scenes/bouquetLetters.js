@@ -569,11 +569,11 @@ export function createScene(canvas, { seed, isMobile, reducedMotion }) {
     grid.applyFont(ctx);
     const q = (p / ASSEMBLE_END) * 0.8; // delay (≤0.35) + travel (0.45) fit in the first 55%
     const P = particles, NS = grid.styles.length;
-    const rest = 0.28 + 0.12 * seg(p, 0, 0.2); // resting alpha of not-yet-moving glyphs
+    const rest = 0.62 + 0.1 * seg(p, 0, 0.2); // resting alpha of not-yet-moving glyphs
     for (let j = 0; j < P.count; j++) {
       const k = easeOutCubic(clamp01((q - P.delay[j]) / 0.45));
-      // before they move, 1 in 5 is visible: sparse but present while the intro title scrolls away
-      if (k === 0 && j % 5 !== 0) continue;
+      // before they move, 1 in 2 is visible: sparse but present while the intro title scrolls away
+      if (k === 0 && j % 2 !== 0) continue;
       const alpha = k === 0 ? rest : Math.max(rest, smoothstep(0, 0.7, k));
       const level = Math.min(11, Math.floor(alpha * 12));
       batch.add(level * NS + P.key[j], P.code[j], P.sx[j] + (P.tx[j] - P.sx[j]) * k, P.sy[j] + (P.ty[j] - P.sy[j]) * k);
